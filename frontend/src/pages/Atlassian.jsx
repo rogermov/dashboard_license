@@ -123,7 +123,7 @@ export default function Atlassian() {
               role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setSituacao('sem_uso'); }}>
               <div className="small muted row" style={{ gap: 6 }}><Clock size={14} />Sem uso há {dias}+ dias</div>
               <div style={{ fontSize: 28, fontWeight: 700, color: st.sem_uso ? 'var(--priority)' : undefined }}>{st.sem_uso}</div>
-              <div className="xs muted">ativas e pagas, mas sem usar nenhum produto</div>
+              <div className="xs muted">ativas e pagas, mas sem usar nenhum produto{st.ignorados ? ` · ${st.ignorados} ignorada(s) pela regra` : ''}</div>
             </div>
             {st.bitbucket?.membros > 0 && (
               <div className="card" style={{ padding: 16, borderTop: st.bitbucket.suspensos_na_org ? '3px solid var(--danger)' : undefined, cursor: 'pointer' }}
@@ -231,7 +231,8 @@ export default function Atlassian() {
                         <input type="checkbox" aria-label={`Selecionar ${u.name || u.email}`} checked={sel.has(u.account_id)} onChange={() => toggle(u.account_id)} />
                       )}</td>
                       <td>{u.name || '—'}<div className="mono xs muted">{u.email || 'e-mail não informado pelo Bitbucket'}</div></td>
-                      <td>{u.bb_pendente ? <Badge tone="danger">Suspenso, mas ainda no Bitbucket</Badge>
+                      <td>{u.ignorado ? <Badge title="Regra ATLASSIAN_IGNORAR: não entra em sem uso, alertas nem suspensão">Ignorado (regra)</Badge>
+                        : u.bb_pendente ? <Badge tone="danger">Suspenso, mas ainda no Bitbucket</Badge>
                         : u.fora_da_org ? <Badge tone="info">Só Bitbucket (fora da org)</Badge>
                         : !u.ativo ? <Badge>Suspenso</Badge>
                         : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge>

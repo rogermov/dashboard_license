@@ -3,7 +3,6 @@ import { NavLink, Link } from 'react-router-dom';
 import { LogOut, KeyRound, X } from 'lucide-react';
 import { useOffboarding } from '../hooks/useOffboarding.jsx';
 import { useAuth, APP_NOME } from '../hooks/useAuth.jsx';
-import { BrandMark } from '../pages/Login.jsx';
 import { Notice, Spinner } from './ui.jsx';
 
 const LINKS = [
@@ -104,8 +103,9 @@ export default function TopNav() {
     <header className="topnav">
       <div className="topnav__inner">
         <Link to="/offboarding" className="topnav__brand">
-          <BrandMark />
-          <span>{APP_NOME}<small>Comporte</small></span>
+          <img src="/logo-comporte-branco.png" alt="Grupo Comporte" className="topnav__logo" />
+          <span className="topnav__divider" aria-hidden="true" />
+          <span>{APP_NOME}</span>
         </Link>
         <nav className="topnav__links" aria-label="Menu principal">
           {LINKS.map(l => (

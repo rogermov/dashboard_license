@@ -3,14 +3,6 @@ import { Eye, EyeOff, LogIn, KeyRound, UserX, History } from 'lucide-react';
 import { useAuth, APP_NOME } from '../hooks/useAuth.jsx';
 import { Spinner } from '../components/ui.jsx';
 
-export function BrandMark({ size = 22 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="var(--brand-on-dark)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z" /><path d="M9 12l2 2 4-4" />
-    </svg>
-  );
-}
-
 const PONTOS = [
   [KeyRound, 'Licenças sob controle', 'Quanto a empresa tem, quanto usa e onde há folga — Microsoft 365, Google e DocuSign.'],
   [UserX, 'Desligamento sem acesso esquecido', 'Cruza a planilha do RH com os sistemas e tira o acesso de quem saiu.'],
@@ -36,7 +28,11 @@ export default function Login() {
   return (
     <div className="login">
       <section className="login__hero" aria-hidden="false">
-        <div className="login__brand"><BrandMark size={30} /><span>{APP_NOME}<small>Comporte</small></span></div>
+        <div className="login__brand">
+          <img src="/logo-comporte-branco.png" alt="Grupo Comporte" className="login__logo" />
+          <span className="login__divider" aria-hidden="true" />
+          <span>{APP_NOME}</span>
+        </div>
         <div className="login__pitch">
           <h1>Cada pessoa com o acesso certo.<br /><span>E nenhuma licença sobrando.</span></h1>
           <ul>
@@ -45,12 +41,12 @@ export default function Login() {
             ))}
           </ul>
         </div>
-        <p className="login__foot">Uso interno · Tecnologia da Informação</p>
+        <p className="login__foot">Grupo Comporte · uso interno · Tecnologia da Informação</p>
       </section>
 
       <section className="login__panel">
         <form className="login__card" onSubmit={entrar} noValidate>
-          <div className="login__card-brand"><BrandMark size={26} /></div>
+          <img src="/logo-comporte.png" alt="Grupo Comporte" className="login__card-logo" />
           <h2>Entrar</h2>
           <p className="login__sub">Acesse com seu usuário e senha.</p>
 

@@ -8,7 +8,7 @@ export const PLATFORM_LABELS = {
   docusign: 'DocuSign',
   lucid: 'Lucid',
   bitbucket: 'Bitbucket',
-  jira: 'Jira',
+  jira: 'Jira / Atlassian',
   google: 'Google',
 };
 

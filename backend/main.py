@@ -2093,6 +2093,129 @@ if ($Executar) {{ Stop-Transcript | Out-Null; Write-Host "`nConcluído. Log salv
     return Response(("\ufeff" + script.replace("\n", "\r\n")).encode("utf-8"), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="desativar-ad-local.ps1"'})
 
+# ─── Atlassian Cloud (Jira, Confluence, JSM...) — só leitura ─────────────────
+# Sync diário pela Admin API da organização (atlassian_integration.py). Alimenta:
+# - a aba Sistemas → Atlassian (quem tem acesso a cada produto e quando usou por último);
+# - o Offboarding: as contas ATIVAS entram como plataforma 'jira' (antes vinha de planilha);
+# - o Inventário de Licenças (outras plataformas).
+# Licença é sob demanda (cobra por usuário ativo): não há total contratado. Quem não usa há
+# ATLASSIAN_SEM_USO_DIAS (padrão 90) aparece destacado — candidato a suspender (não é cobrado).
+import atlassian_integration as atl_api  # noqa: E402
+
+ATL_SEM_USO_DIAS = int(os.getenv("ATLASSIAN_SEM_USO_DIAS", "90"))
+
+def _atl_tables(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_users (
+        account_id TEXT PRIMARY KEY, email TEXT, name TEXT, status TEXT, membership TEXT, account_type TEXT,
+        added_to_org TEXT, products TEXT, last_active TEXT, synced_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_sync (
+        id INTEGER PRIMARY KEY CHECK (id = 1), synced_at TEXT, total INTEGER, error TEXT)""")
+
+def _atl_ativo(u) -> bool:
+    return u.get("status") == "active" and u.get("membership") == "active"
+
+def _atl_dias(iso) -> Optional[int]:
+    """Dias desde o último uso (None = nunca usou)."""
+    if not iso:
+        return None
+    try:
+        d = datetime.fromisoformat(iso.replace("Z", "+00:00")[:19])
+    except ValueError:
+        return None
+    return max(0, (datetime.utcnow() - d).days)
+
+@app.post("/atlassian/sync")
+def atlassian_sync():
+    if not atl_api.configurado():
+        raise HTTPException(status_code=400, detail="Atlassian não configurado (ATLASSIAN_ORG_ID e ATLASSIAN_API_KEY no .env).")
+    conn = get_db()
+    try:
+        _atl_tables(conn)
+        try:
+            users = atl_api.get_users()
+        except Exception as e:
+            conn.execute("""INSERT INTO atlassian_sync (id, synced_at, total, error) VALUES (1, CURRENT_TIMESTAMP, NULL, ?)
+                ON CONFLICT(id) DO UPDATE SET error=excluded.error""", (str(e)[:500],))
+            conn.commit()
+            raise HTTPException(status_code=502, detail=f"Falha ao ler a Atlassian: {str(e)[:300]}")
+        conn.execute("DELETE FROM atlassian_users")
+        for u in users:
+            lasts = [p["last_active"] for p in u["products"] if p.get("last_active")]
+            conn.execute("""INSERT INTO atlassian_users (account_id, email, name, status, membership, account_type, added_to_org,
+                products, last_active) VALUES (?,?,?,?,?,?,?,?,?)""",
+                (u["account_id"], u["email"], u["name"], u["status"], u["membership"], u["account_type"], u["added_to_org"],
+                 json.dumps(u["products"]), max(lasts) if lasts else None))
+        # Offboarding: quem tem acesso HOJE (ativo e com algum produto) entra como plataforma 'jira'.
+        conn.execute("DELETE FROM platform_users WHERE platform='jira'")
+        n = 0
+        for u in users:
+            if _atl_ativo(u) and u["products"] and u["email"]:
+                extra = json.dumps({"fonte": "atlassian_api", "produtos": [p["nome"] for p in u["products"]]})
+                conn.execute("""INSERT INTO platform_users (email, platform, display_name, extra_data) VALUES (?, 'jira', ?, ?)
+                    ON CONFLICT(email, platform) DO UPDATE SET display_name=excluded.display_name, extra_data=excluded.extra_data,
+                    imported_at=CURRENT_TIMESTAMP""", (u["email"], u["name"], extra))
+                n += 1
+        conn.execute("""INSERT INTO atlassian_sync (id, synced_at, total, error) VALUES (1, CURRENT_TIMESTAMP, ?, NULL)
+            ON CONFLICT(id) DO UPDATE SET synced_at=excluded.synced_at, total=excluded.total, error=NULL""", (len(users),))
+        conn.commit()
+    finally:
+        conn.close()
+    _safe_rebuild_offboarding()
+    return {"message": f"Atlassian sincronizado: {len(users)} pessoas na organização, {n} com acesso ativo.", "total": len(users), "ativos": n}
+
+def _atl_rows(conn) -> list:
+    _atl_tables(conn)
+    out = []
+    for r in conn.execute("SELECT * FROM atlassian_users"):
+        d = dict(r)
+        d["products"] = json.loads(d["products"] or "[]")
+        for p in d["products"]:
+            p["dias"] = _atl_dias(p.get("last_active"))
+            p["sem_uso"] = p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS
+        d["ativo"] = _atl_ativo(d)
+        d["dias"] = _atl_dias(d["last_active"])
+        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"])
+        out.append(d)
+    return out
+
+def _atl_resumo(conn) -> dict:
+    rows = _atl_rows(conn)
+    prods = {}
+    for u in rows:
+        for p in u["products"]:
+            x = prods.setdefault(p["key"], {"key": p["key"], "nome": p["nome"], "ativos": 0, "suspensos": 0, "sem_uso": 0})
+            if u["ativo"]:
+                x["ativos"] += 1
+                if p["sem_uso"]:
+                    x["sem_uso"] += 1
+            else:
+                x["suspensos"] += 1
+    sync = conn.execute("SELECT synced_at, total, error FROM atlassian_sync WHERE id=1").fetchone()
+    return {"configurado": atl_api.configurado(), "sem_uso_dias": ATL_SEM_USO_DIAS,
+            "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
+            "erro": sync["error"] if sync else None,
+            "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and u["products"]),
+            "suspensos": sum(1 for u in rows if not u["ativo"]), "sem_uso": sum(1 for u in rows if u["sem_uso"]),
+            "produtos": sorted(prods.values(), key=lambda x: -x["ativos"])}
+
+@app.get("/atlassian/status")
+def atlassian_status():
+    conn = get_db()
+    try:
+        return _atl_resumo(conn)
+    finally:
+        conn.close()
+
+@app.get("/atlassian/users")
+def atlassian_users():
+    conn = get_db()
+    try:
+        rows = _atl_rows(conn)
+    finally:
+        conn.close()
+    rows.sort(key=lambda u: (not u["ativo"], not u["sem_uso"], (u["name"] or "").lower()))
+    return rows
+
 # ─── Google: contas JÁ suspensas que ainda seguram licença Enterprise ───────
 # Ajuste único (e de vez em quando): mesma troca do desligamento, para quem foi suspenso
 # antes dela existir ou direto no Admin Console. Proteções: OFFBOARDING_PROTECTED_EMAILS e
@@ -2659,8 +2782,19 @@ def inventario_snapshot(request: Request):
         g = health.get("google") or {}
         outras = [{"id": "google", "nome": "Google Workspace", "contas": g.get("active", 0), "suspensas": g.get("suspended", 0),
                    "licencas": g.get("licencas") or []}]
+        atl = None
+        try:
+            atl = _atl_resumo(conn) if atl_api.configurado() else None
+        except Exception as e:
+            print(f"[inventario] atlassian: {e}")
+        if atl and atl["sincronizado_em"]:
+            # Sob demanda: cobra por usuário ativo, sem total contratado.
+            outras.append({"id": "jira", "nome": "Atlassian (Jira, Confluence...)", "contas": atl["ativos"],
+                           "suspensas": atl["suspensos"], "sem_uso": atl["sem_uso"], "sem_uso_dias": atl["sem_uso_dias"],
+                           "cobranca": "sob demanda",
+                           "produtos": [{"nome": p["nome"], "ativos": p["ativos"], "sem_uso": p["sem_uso"]} for p in atl["produtos"]]})
         for pid, nome in (("jira", "Jira"), ("bitbucket", "Bitbucket"), ("lucid", "Lucid")):
-            if plat.get(pid):
+            if plat.get(pid) and not (pid == "jira" and atl and atl["sincronizado_em"]):
                 outras.append({"id": pid, "nome": nome, "contas": plat[pid]})
         last_sync = conn.execute("SELECT synced_at FROM ms365_tenant_sync WHERE tenant=?", (M365_PRIMARY,)).fetchone()
         try:

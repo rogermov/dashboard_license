@@ -7,6 +7,7 @@ const SYSTEMS = {
   m365: { label: 'Microsoft 365', Page: lazy(() => import('./Microsoft365.jsx')) },
   google: { label: 'Google Workspace', Page: lazy(() => import('./Google.jsx')) },
   docusign: { label: 'DocuSign', Page: lazy(() => import('./Docusign.jsx')) },
+  atlassian: { label: 'Atlassian (Jira)', Page: lazy(() => import('./Atlassian.jsx')) },
 };
 
 export default function Sistemas() {

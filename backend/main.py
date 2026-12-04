@@ -2123,8 +2123,15 @@ def _atl_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_users (
         account_id TEXT PRIMARY KEY, email TEXT, name TEXT, status TEXT, membership TEXT, account_type TEXT,
         added_to_org TEXT, products TEXT, last_active TEXT, synced_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-    if "directory_id" not in {c[1] for c in conn.execute("PRAGMA table_info(atlassian_users)")}:
+    cols = {c[1] for c in conn.execute("PRAGMA table_info(atlassian_users)")}
+    if "directory_id" not in cols:
         conn.execute("ALTER TABLE atlassian_users ADD COLUMN directory_id TEXT")
+    if "bb_acesso" not in cols:
+        conn.execute("ALTER TABLE atlassian_users ADD COLUMN bb_acesso TEXT")
+    # Exceção com prazo: "sei que essa pessoa está assim, me lembre de novo em N dias".
+    conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_excecoes (
+        account_id TEXT PRIMARY KEY, nome TEXT, email TEXT, motivo TEXT, ate TEXT, criado_por TEXT,
+        criado_em TEXT DEFAULT CURRENT_TIMESTAMP)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1), synced_at TEXT, total INTEGER, error TEXT)""")
 
@@ -2166,10 +2173,23 @@ def atlassian_sync():
                         u = {"account_id": m["account_id"] or m["uuid"], "email": "", "name": m["name"], "status": "active",
                              "membership": "active", "account_type": "bitbucket", "added_to_org": "", "products": []}
                         users.append(u); por_id[u["account_id"]] = u
-                    # A API do Bitbucket não informa o último uso (sem_data: não entra no "sem uso").
                     u["products"].append({"key": "bitbucket", "nome": "Bitbucket", "last_active": None, "sem_data": True})
                 bb_n = len(membros)
                 bb_msg = f" Bitbucket: {bb_n} membros."
+                # Último uso = commit ou pull request (a API não informa login). Falhou: fica sem_data.
+                try:
+                    atv = atl_api.get_bitbucket_atividade(ATL_SEM_USO_DIAS)
+                    for u in users:
+                        for p in u["products"]:
+                            if p["key"] != "bitbucket":
+                                continue
+                            datas = [atv["conta"].get(u["account_id"]), atv["email"].get((u["email"] or "").lower()),
+                                     atv["nome"].get((u["name"] or "").strip().lower())]
+                            datas = [d for d in datas if d]
+                            p.update({"last_active": max(datas) if datas else None, "sem_data": False, "janela": ATL_SEM_USO_DIAS})
+                    bb_msg += f" Uso (commits/PRs) lido em {atv['repos']} repositórios."
+                except Exception as e:
+                    bb_msg += f" Uso do Bitbucket não lido: {str(e)[:150]}"
             except Exception as e:
                 bb_msg = f" Bitbucket NÃO sincronizado: {str(e)[:200]}"
         conn.execute("DELETE FROM atlassian_users")
@@ -2179,6 +2199,15 @@ def atlassian_sync():
                 products, last_active, directory_id) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (u["account_id"], u["email"], u["name"], u["status"], u["membership"], u["account_type"], u["added_to_org"],
                  json.dumps(u["products"]), max(lasts) if lasts else None, u.get("directory_id")))
+        if bb_n:
+            # Quem saiu da org mas segue no Bitbucket: em que repositórios tem acesso DIRETO (o que trava a remoção).
+            for u in users:
+                if any(p["key"] == "bitbucket" for p in u["products"]) and not _atl_ativo(u):
+                    try:
+                        conn.execute("UPDATE atlassian_users SET bb_acesso=? WHERE account_id=?",
+                                     (json.dumps(atl_api.get_bitbucket_acesso_direto(u["account_id"])), u["account_id"]))
+                    except Exception as e:
+                        print(f"[atlassian] acesso direto {u['account_id']}: {e}")
         # Offboarding: quem tem acesso HOJE (ativo e com algum produto) entra como plataforma 'jira'.
         conn.execute("DELETE FROM platform_users WHERE platform='jira'")
         if atl_api.bitbucket_configurado() and bb_n:
@@ -2207,10 +2236,15 @@ def atlassian_sync():
 def _atl_rows(conn) -> list:
     _atl_tables(conn)
     out, ignorar = [], _atl_ignorar()
+    hoje = datetime.utcnow().strftime("%Y-%m-%d")
+    exc = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM atlassian_excecoes WHERE ate >= ?", (hoje,))}
     for r in conn.execute("SELECT * FROM atlassian_users"):
         d = dict(r)
         d["products"] = json.loads(d["products"] or "[]")
-        d["ignorado"] = (d["email"] or "").lower() in ignorar
+        d["bb_acesso"] = json.loads(d.get("bb_acesso") or "null")
+        d["excecao"] = exc.get(d["account_id"])
+        # Regra fixa (ATLASSIAN_IGNORAR) ou exceção dentro do prazo: fora de alertas, sem uso e suspensão.
+        d["ignorado"] = (d["email"] or "").lower() in ignorar or bool(d["excecao"])
         for p in d["products"]:
             p["dias"] = _atl_dias(p.get("last_active"))
             p["sem_uso"] = (not d["ignorado"]) and (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
@@ -2221,9 +2255,12 @@ def _atl_rows(conn) -> list:
         # continua com acesso aos repositórios — quase sempre alguém que saiu.
         d["bb_pendente"] = d["bitbucket"] and not d["ativo"] and not d["ignorado"]
         d["fora_da_org"] = d["account_type"] == "bitbucket"
+        d["bb_sem_uso"] = any(p["key"] == "bitbucket" and p["sem_uso"] for p in d["products"])
         # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.
         d["pode_suspender"] = d["ativo"] and not d["ignorado"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
-        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"]) and not any(p.get("sem_data") for p in d["products"])
+        # "Sem uso" da Atlassian = cobrança de Jira/Confluence/...: o Bitbucket tem contagem própria (bb_sem_uso).
+        atl_prods = [p for p in d["products"] if p["key"] != "bitbucket"]
+        d["sem_uso"] = d["ativo"] and bool(atl_prods) and all(p["sem_uso"] for p in atl_prods) and not any(p.get("sem_data") for p in atl_prods)
         out.append(d)
     return out
 
@@ -2243,7 +2280,10 @@ def _atl_resumo(conn) -> dict:
     return {"configurado": atl_api.configurado(), "bitbucket_configurado": atl_api.bitbucket_configurado(), "sem_uso_dias": ATL_SEM_USO_DIAS,
             "acoes_ligadas": _actions_enabled(), "bitbucket_workspace": atl_api.bitbucket_config()["workspace"],
             "bitbucket": {"membros": sum(1 for u in rows if u["bitbucket"]), "suspensos_na_org": sum(1 for u in rows if u["bb_pendente"]),
-                          "fora_da_org": sum(1 for u in rows if u["fora_da_org"])},
+                          "fora_da_org": sum(1 for u in rows if u["fora_da_org"]),
+                          "sem_uso": sum(1 for u in rows if u["bb_sem_uso"] and not u["bb_pendente"]),
+                          "uso_lido": any(p["key"] == "bitbucket" and not p.get("sem_data") for u in rows for p in u["products"])},
+            "excecoes": sum(1 for u in rows if u["excecao"]),
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
             "erro": sync["error"] if sync else None,
             "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and any(p["key"] != "bitbucket" for p in u["products"])),
@@ -2333,6 +2373,42 @@ def atlassian_suspender(req: AtlSuspenderRequest, request: Request):
         _safe_rebuild_offboarding()
     return {"simulated": not real, "results": results,
             "ok": sum(r["status"] == "ok" for r in results), "errors": sum(r["status"] == "erro" for r in results)}
+
+class AtlExcecaoRequest(BaseModel):
+    account_id: str
+    dias: int = 90
+    motivo: str = ""
+
+@app.post("/atlassian/excecoes")
+def atlassian_excecao_criar(req: AtlExcecaoRequest, request: Request):
+    """Mantém a pessoa como está por N dias (fora de alertas e do sem uso); depois volta a aparecer."""
+    if req.dias not in (30, 90, 180, 365):
+        raise HTTPException(status_code=400, detail="Prazo inválido (30, 90, 180 ou 365 dias).")
+    conn = get_db()
+    try:
+        _atl_tables(conn)
+        u = conn.execute("SELECT name, email FROM atlassian_users WHERE account_id=?", (req.account_id,)).fetchone()
+        if not u:
+            raise HTTPException(status_code=404, detail="Pessoa não encontrada (rode o sync da Atlassian).")
+        ate = (datetime.utcnow() + timedelta(days=req.dias)).strftime("%Y-%m-%d")
+        conn.execute("""INSERT INTO atlassian_excecoes (account_id, nome, email, motivo, ate, criado_por) VALUES (?,?,?,?,?,?)
+            ON CONFLICT(account_id) DO UPDATE SET motivo=excluded.motivo, ate=excluded.ate, criado_por=excluded.criado_por,
+            criado_em=CURRENT_TIMESTAMP""", (req.account_id, u["name"], u["email"], req.motivo.strip()[:200], ate, _actor(request)))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "ate": ate}
+
+@app.delete("/atlassian/excecoes/{account_id}")
+def atlassian_excecao_remover(account_id: str):
+    conn = get_db()
+    try:
+        _atl_tables(conn)
+        conn.execute("DELETE FROM atlassian_excecoes WHERE account_id=?", (account_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True}
 
 @app.get("/atlassian/status")
 def atlassian_status():
@@ -2934,7 +3010,8 @@ def inventario_snapshot(request: Request):
         if atl and atl["sincronizado_em"] and bb.get("membros"):
             # Bitbucket: membros do workspace; "pendentes" = suspensos na org que ainda acessam os repositórios.
             outras.append({"id": "bitbucket", "nome": "Bitbucket", "contas": bb["membros"],
-                           "pendentes": bb["suspensos_na_org"], "fora_da_org": bb["fora_da_org"]})
+                           "pendentes": bb["suspensos_na_org"], "fora_da_org": bb["fora_da_org"],
+                           **({"sem_uso": bb["sem_uso"], "sem_uso_dias": atl["sem_uso_dias"]} if bb.get("uso_lido") else {})})
         for pid, nome in (("jira", "Jira"), ("bitbucket", "Bitbucket"), ("lucid", "Lucid")):
             if any(o["id"] == pid for o in outras):
                 continue

@@ -18,7 +18,7 @@ run() {
   local name="$1" endpoint="$2" attempt
   for attempt in 1 2 3; do
     echo "[$(date -Is)] -> $name (tentativa $attempt)" >> "$LOG"
-    if docker exec accessguard-api python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8000/$endpoint', method='POST'), timeout=240).read().decode()[:300])" >> "$LOG" 2>&1; then
+    if docker exec accessguard-api python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8000/$endpoint', method='POST'), timeout=420).read().decode()[:300])" >> "$LOG" 2>&1; then
       return 0
     fi
     echo "[$(date -Is)] falhou (tentativa $attempt) — aguardando 15s" >> "$LOG"

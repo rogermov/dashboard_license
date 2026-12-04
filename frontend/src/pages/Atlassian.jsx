@@ -10,6 +10,11 @@ import { Badge, Notice, Skeleton, Spinner, cx } from '../components/ui.jsx';
 // pode ser desfeito em Desligamentos → Verificar → Histórico.
 const fmtDia = iso => (iso ? new Date(iso).toLocaleDateString('pt-BR') : 'nunca');
 const quando = d => (d === null || d === undefined ? 'nunca usou' : d === 0 ? 'hoje' : d === 1 ? 'ontem' : `há ${d} dias`);
+// Bitbucket: "uso" = commit ou pull request; fora da janela lida não dá para saber a data exata.
+const usoProduto = p => (p.sem_data ? 'membro do workspace'
+  : p.key === 'bitbucket' ? (p.dias === null || p.dias === undefined ? `sem commit/PR em ${p.janela || 90}+ dias` : `último commit/PR ${quando(p.dias)}`)
+  : quando(p.dias));
+const fmtData = iso => (iso ? iso.split('-').reverse().join('/') : '');
 const MAX = 25;
 
 export default function Atlassian() {
@@ -25,6 +30,9 @@ export default function Atlassian() {
   const [confirmar, setConfirmar] = useState(false);
   const [suspendendo, setSuspendendo] = useState(false);
   const [resultado, setResultado] = useState(null);
+  const [manter, setManter] = useState(null);       // account_id com o formulário de exceção aberto
+  const [prazo, setPrazo] = useState(90);
+  const [motivo, setMotivo] = useState('');
 
   const load = async () => {
     setError(null);
@@ -49,6 +57,8 @@ export default function Atlassian() {
     if (situacao === 'suspensos' && u.ativo) return false;
     if (situacao === 'bb_pendente' && !u.bb_pendente) return false;
     if (situacao === 'fora_da_org' && !u.fora_da_org) return false;
+    if (situacao === 'bb_sem_uso' && !(u.bb_sem_uso && !u.bb_pendente)) return false;
+    if (situacao === 'excecoes' && !u.excecao) return false;
     if (produto && !u.products.some(p => p.key === produto)) return false;
     const q = busca.trim().toLowerCase();
     return !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').includes(q);
@@ -64,6 +74,17 @@ export default function Atlassian() {
   const todosMarcados = selecionaveis.length > 0 && selecionaveis.slice(0, MAX).every(u => sel.has(u.account_id));
   const marcarTodos = () => setSel(todosMarcados ? new Set() : new Set(selecionaveis.slice(0, MAX).map(u => u.account_id)));
 
+  const salvarExcecao = async u => {
+    try {
+      await api.post('/atlassian/excecoes', { account_id: u.account_id, dias: Number(prazo), motivo });
+      setManter(null); setMotivo(''); await load();
+    } catch (e) { setError(e.message || 'Falha ao salvar a exceção.'); }
+  };
+  const removerExcecao = async u => {
+    try { await api.delete(`/atlassian/excecoes/${encodeURIComponent(u.account_id)}`); await load(); }
+    catch (e) { setError(e.message || 'Falha ao remover a exceção.'); }
+  };
+
   const suspender = async () => {
     setSuspendendo(true); setResultado(null);
     try {
@@ -78,7 +99,8 @@ export default function Atlassian() {
     Nome: u.name, Email: u.email,
     Situacao: u.bb_pendente ? 'Suspenso, mas ainda no Bitbucket' : u.fora_da_org ? 'So Bitbucket (fora da org)'
       : u.ativo ? (u.sem_uso ? `Ativo, sem uso ha ${dias}+ dias` : 'Ativo') : 'Suspenso',
-    Produtos: u.products.map(p => `${p.nome} (${p.sem_data ? 'membro do workspace' : fmtDia(p.last_active)})`).join('; '), 'Ultimo uso': fmtDia(u.last_active),
+    Produtos: u.products.map(p => `${p.nome} (${usoProduto(p)})`).join('; '), 'Ultimo uso': fmtDia(u.last_active),
+    Excecao: u.excecao ? `ate ${fmtData(u.excecao.ate)}: ${u.excecao.motivo || ''}` : '',
   })), 'atlassian-usuarios.csv');
 
   if (st && !st.configurado) {
@@ -131,7 +153,8 @@ export default function Atlassian() {
                 <div className="small muted">Bitbucket · {st.bitbucket.membros} membros</div>
                 <div style={{ fontSize: 28, fontWeight: 700, color: st.bitbucket.suspensos_na_org ? 'var(--danger)' : undefined }}>{st.bitbucket.suspensos_na_org}</div>
                 <div className="xs muted">suspensos na organização, mas ainda com acesso aos repositórios
-                  {st.bitbucket.fora_da_org ? ` · ${st.bitbucket.fora_da_org} contas fora da organização` : ''}</div>
+                  {st.bitbucket.fora_da_org ? ` · ${st.bitbucket.fora_da_org} contas fora da organização` : ''}
+                  {st.bitbucket.uso_lido ? ` · ${st.bitbucket.sem_uso} sem commit/PR há ${dias}+ dias` : ''}</div>
               </div>
             )}
             <div className="card" style={{ padding: 16 }}>
@@ -171,6 +194,8 @@ export default function Atlassian() {
                 <option value="suspensos">Suspensos</option>
                 <option value="bb_pendente">Suspensos na org, ainda no Bitbucket</option>
                 <option value="fora_da_org">Bitbucket: fora da organização</option>
+                <option value="bb_sem_uso">Bitbucket: sem commit/PR há {dias}+ dias</option>
+                <option value="excecoes">Exceções com prazo</option>
                 <option value="todos">Todos</option>
               </select>
               <select className="input" value={produto} onChange={e => setProduto(e.target.value)} aria-label="Produto">
@@ -231,14 +256,38 @@ export default function Atlassian() {
                         <input type="checkbox" aria-label={`Selecionar ${u.name || u.email}`} checked={sel.has(u.account_id)} onChange={() => toggle(u.account_id)} />
                       )}</td>
                       <td>{u.name || '—'}<div className="mono xs muted">{u.email || 'e-mail não informado pelo Bitbucket'}</div></td>
-                      <td>{u.ignorado ? <Badge title="Regra ATLASSIAN_IGNORAR: não entra em sem uso, alertas nem suspensão">Ignorado (regra)</Badge>
+                      <td>
+                        {u.excecao ? <Badge tone="info" title={u.excecao.motivo || ''}>Exceção até {fmtData(u.excecao.ate)}</Badge>
+                        : u.ignorado ? <Badge title="Regra ATLASSIAN_IGNORAR: não entra em sem uso, alertas nem suspensão">Ignorado (regra)</Badge>
                         : u.bb_pendente ? <Badge tone="danger">Suspenso, mas ainda no Bitbucket</Badge>
                         : u.fora_da_org ? <Badge tone="info">Só Bitbucket (fora da org)</Badge>
                         : !u.ativo ? <Badge>Suspenso</Badge>
                         : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge>
-                        : <Badge tone="success">Ativo</Badge>}</td>
+                        : <Badge tone="success">Ativo</Badge>}
+                        {u.bb_sem_uso && !u.bb_pendente && !u.ignorado && !u.sem_uso && <div style={{ marginTop: 4 }}><Badge tone="warning"><Clock size={12} />Bitbucket sem commit/PR {dias}+ dias</Badge></div>}
+                        {u.excecao?.motivo && <div className="xs muted">{u.excecao.motivo}</div>}
+                        {u.bb_pendente && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
+                          <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }} title={u.bb_acesso.map(a => `${a.repo} (${a.permissao})`).join('\n')}>
+                            tem permissão em {u.bb_acesso.length} repositório(s). Se o Remover não funcionar, tire essas permissões em User groups → View access e remova de novo
+                          </div>
+                        )}
+                        {manter === u.account_id ? (
+                          <div className="row" style={{ gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                            <select className="input" value={prazo} onChange={e => setPrazo(e.target.value)} aria-label="Prazo da exceção" style={{ height: 28 }}>
+                              <option value={30}>30 dias</option><option value={90}>90 dias</option><option value={180}>180 dias</option><option value={365}>1 ano</option>
+                            </select>
+                            <input className="input" placeholder="Motivo (ex.: dev, usa só o Bitbucket)" value={motivo} onChange={e => setMotivo(e.target.value)} style={{ height: 28, minWidth: 200 }} aria-label="Motivo" />
+                            <button type="button" className="btn btn--primary btn--sm" onClick={() => salvarExcecao(u)}>Salvar</button>
+                            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setManter(null)}>Cancelar</button>
+                          </div>
+                        ) : u.excecao ? (
+                          <button type="button" className="btn btn--ghost btn--sm" style={{ marginTop: 4 }} onClick={() => removerExcecao(u)}>Remover exceção</button>
+                        ) : !u.ignorado && (u.bb_pendente || u.bb_sem_uso || u.sem_uso) ? (
+                          <button type="button" className="btn btn--ghost btn--sm" style={{ marginTop: 4 }} onClick={() => { setManter(u.account_id); setMotivo(''); setPrazo(90); }}>Manter (exceção com prazo)</button>
+                        ) : null}
+                      </td>
                       <td className="small">{u.products.length === 0 ? <span className="muted">nenhum produto</span> : u.products.map(p => (
-                        <div key={p.key} className={cx(p.sem_uso && u.ativo && 'muted')}>{p.nome} <span className="xs muted">· {p.sem_data ? 'membro do workspace' : quando(p.dias)}</span></div>
+                        <div key={p.key} className={cx(p.sem_uso && u.ativo && 'muted')}>{p.nome} <span className="xs muted">· {usoProduto(p)}</span></div>
                       ))}</td>
                       <td className="small mono">{fmtDia(u.last_active)}</td>
                     </tr>

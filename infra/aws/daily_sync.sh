@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sync diário das 3 integrações (DocuSign, Microsoft 365, Google).
+# Sync diário das integrações (DocuSign, Microsoft 365, Google, Atlassian).
 # Roda às 05h (cron), antes do backup das 06h, para o painel e os alertas de
 # limite de licença ficarem sempre frescos.
 #
@@ -30,6 +30,7 @@ run() {
 run "DocuSign"       "docusign/sync"
 run "Microsoft 365"  "microsoft365/sync"
 run "Google"         "google/sync"
+run "Atlassian"      "atlassian/sync"
 # Depois de atualizar os dados, checa limites e notifica no Google Chat se preciso
 # (só envia se GOOGLE_CHAT_WEBHOOK_URL estiver configurado no .env).
 run "Alerta de licencas"        "alerts/license-check"

@@ -160,3 +160,84 @@ def suspender(directory_id, account_id, cfg=None):
 
 def restaurar(directory_id, account_id, cfg=None):
     _acesso("restore", directory_id, account_id, cfg)
+
+
+# ─── Bitbucket: último uso (commits e pull requests) e acesso direto ────────
+# A API não informa login. "Uso" = commit, pull request aberto ou participação (revisão/aprovação)
+# nos últimos `dias`. Só varre repositórios atualizados na janela (os parados custam 1 chamada no total).
+# Escopos (leitura): read:repository:bitbucket e read:pullrequest:bitbucket.
+import re as _re
+from datetime import datetime as _dt, timedelta as _td
+
+
+def _bb_get(sess, url):
+    r = sess.get(url if url.startswith("http") else BB_API + url, timeout=TIMEOUT)
+    if r.status_code == 403:
+        raise Exception("Bitbucket negou a leitura de repositórios (403): o token precisa de read:repository:bitbucket e read:pullrequest:bitbucket.")
+    r.raise_for_status()
+    return r.json()
+
+
+def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
+    """{"conta": {account_id: iso}, "email": {email: iso}, "nome": {nome: iso}, "repos": n_varridos, "janela": dias}
+    com a data mais recente de uso de cada pessoa dentro da janela."""
+    cfg = cfg or bitbucket_config()
+    sess = requests.Session()
+    sess.auth = (cfg["email"], cfg["token"])
+    sess.headers["Accept"] = "application/json"
+    lim = (_dt.utcnow() - _td(days=dias)).strftime("%Y-%m-%dT%H:%M:%S")
+    out = {"conta": {}, "email": {}, "nome": {}, "repos": 0, "janela": dias}
+
+    def marca(tipo, chave, quando):
+        if chave and quando and quando[:19] >= lim and quando > out[tipo].get(chave, ""):
+            out[tipo][chave] = quando
+
+    repos, url = [], f"/repositories/{cfg['workspace']}?pagelen=100&fields=next,values.slug,values.updated_on"
+    while url:
+        j = _bb_get(sess, url)
+        repos += j.get("values") or []
+        url = j.get("next")
+    for rp in repos:
+        if (rp.get("updated_on") or "")[:19] < lim:
+            continue
+        out["repos"] += 1
+        base = f"/repositories/{cfg['workspace']}/{rp['slug']}"
+        url = base + "/commits?pagelen=100&fields=next,values.date,values.author.raw,values.author.user.account_id"
+        while url:
+            j, fim = _bb_get(sess, url), False
+            for c in j.get("values") or []:
+                if (c.get("date") or "")[:19] < lim:
+                    fim = True
+                    break
+                a = c.get("author") or {}
+                marca("conta", (a.get("user") or {}).get("account_id"), c["date"])
+                m = _re.match(r"\s*(.*?)\s*<([^>]+)>", a.get("raw") or "")
+                if m:
+                    marca("email", m.group(2).strip().lower(), c["date"])
+                    marca("nome", m.group(1).strip().lower(), c["date"])
+            url = None if fim else j.get("next")
+        url = (base + f'/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50&q=updated_on>="{lim}"'
+               "&fields=next,values.created_on,values.author.account_id,values.participants.user.account_id,values.participants.participated_on")
+        while url:
+            j = _bb_get(sess, url)
+            for p in j.get("values") or []:
+                marca("conta", (p.get("author") or {}).get("account_id"), p.get("created_on"))
+                for pa in p.get("participants") or []:
+                    marca("conta", (pa.get("user") or {}).get("account_id"), pa.get("participated_on"))
+            url = j.get("next")
+    return out
+
+
+def get_bitbucket_acesso_direto(account_id: str, cfg=None) -> list:
+    """Repositórios em que a pessoa tem permissão DIRETA (não por grupo). É o que costuma impedir
+    a remoção do workspace: o 'Remover' parece funcionar, mas a pessoa continua membro."""
+    cfg = cfg or bitbucket_config()
+    sess = requests.Session()
+    sess.auth = (cfg["email"], cfg["token"])
+    out, url = [], (f'/workspaces/{cfg["workspace"]}/permissions/repositories?pagelen=100&q=user.account_id="{account_id}"'
+                    "&fields=next,values.repository.name,values.permission")
+    while url:
+        j = _bb_get(sess, url)
+        out += [{"repo": (v.get("repository") or {}).get("name"), "permissao": v.get("permission")} for v in j.get("values") or []]
+        url = j.get("next")
+    return out

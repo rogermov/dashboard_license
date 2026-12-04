@@ -51,7 +51,8 @@ function autorizar() {
 function trocarLicenca_(email, fromSku, toSku) {
   if (!fromSku || !toSku) throw new Error('from_sku e to_sku são obrigatórios');
   if (fromSku === toSku) return { email: email, sku_id: toSku, changed: false };
-  var a = AdminLicenseManager.LicenseAssignments.update({ skuId: toSku }, 'Google-Apps', fromSku, email);
+  // O corpo do update é a atribuição inteira: a API exige productId/userId nele também.
+  var a = AdminLicenseManager.LicenseAssignments.update({ productId: 'Google-Apps', skuId: toSku, userId: email }, 'Google-Apps', fromSku, email);
   return { email: email, sku_id: String(a.skuId || toSku), sku: String(a.skuName || ''), changed: true };
 }
 

@@ -2128,10 +2128,19 @@ def _atl_tables(conn):
         conn.execute("ALTER TABLE atlassian_users ADD COLUMN directory_id TEXT")
     if "bb_acesso" not in cols:
         conn.execute("ALTER TABLE atlassian_users ADD COLUMN bb_acesso TEXT")
-    # Exceção com prazo: "sei que essa pessoa está assim, me lembre de novo em N dias".
+    # Exceção com prazo: "sei que essa pessoa está assim, me lembre de novo em N dias". Vale por lado
+    # (escopo 'atlassian' = Jira/Confluence/..., 'bitbucket'): manter no Bitbucket não esconde o Jira parado.
+    ecols = {c[1] for c in conn.execute("PRAGMA table_info(atlassian_excecoes)")}
+    if ecols and "escopo" not in ecols:
+        conn.execute("ALTER TABLE atlassian_excecoes RENAME TO atlassian_excecoes_v1")
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_excecoes (
-        account_id TEXT PRIMARY KEY, nome TEXT, email TEXT, motivo TEXT, ate TEXT, criado_por TEXT,
-        criado_em TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        account_id TEXT, escopo TEXT, nome TEXT, email TEXT, motivo TEXT, ate TEXT, criado_por TEXT,
+        criado_em TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (account_id, escopo))""")
+    if ecols and "escopo" not in ecols:
+        for esc in ("atlassian", "bitbucket"):
+            conn.execute(f"""INSERT OR IGNORE INTO atlassian_excecoes (account_id, escopo, nome, email, motivo, ate, criado_por, criado_em)
+                SELECT account_id, '{esc}', nome, email, motivo, ate, criado_por, criado_em FROM atlassian_excecoes_v1""")
+        conn.execute("DROP TABLE atlassian_excecoes_v1")
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1), synced_at TEXT, total INTEGER, error TEXT)""")
 
@@ -2237,27 +2246,31 @@ def _atl_rows(conn) -> list:
     _atl_tables(conn)
     out, ignorar = [], _atl_ignorar()
     hoje = datetime.utcnow().strftime("%Y-%m-%d")
-    exc = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM atlassian_excecoes WHERE ate >= ?", (hoje,))}
+    exc = {(r["account_id"], r["escopo"]): dict(r) for r in conn.execute("SELECT * FROM atlassian_excecoes WHERE ate >= ?", (hoje,))}
     for r in conn.execute("SELECT * FROM atlassian_users"):
         d = dict(r)
         d["products"] = json.loads(d["products"] or "[]")
         d["bb_acesso"] = json.loads(d.get("bb_acesso") or "null")
-        d["excecao"] = exc.get(d["account_id"])
-        # Regra fixa (ATLASSIAN_IGNORAR) ou exceção dentro do prazo: fora de alertas, sem uso e suspensão.
-        d["ignorado"] = (d["email"] or "").lower() in ignorar or bool(d["excecao"])
+        d["excecao_atl"] = exc.get((d["account_id"], "atlassian"))
+        d["excecao_bb"] = exc.get((d["account_id"], "bitbucket"))
+        d["excecao"] = d["excecao_atl"] or d["excecao_bb"]
+        # Regra fixa (ATLASSIAN_IGNORAR) vale para os dois lados; a exceção com prazo, só para o lado dela.
+        d["ignorado"] = (d["email"] or "").lower() in ignorar
+        d["ignorado_atl"] = d["ignorado"] or bool(d["excecao_atl"])
+        d["ignorado_bb"] = d["ignorado"] or bool(d["excecao_bb"])
         for p in d["products"]:
             p["dias"] = _atl_dias(p.get("last_active"))
-            p["sem_uso"] = (not d["ignorado"]) and (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
+            p["sem_uso"] = (not (d["ignorado_bb"] if p["key"] == "bitbucket" else d["ignorado_atl"])) and (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
         d["ativo"] = _atl_ativo(d)
         d["dias"] = _atl_dias(d["last_active"])
         d["bitbucket"] = any(p["key"] == "bitbucket" for p in d["products"])
         # Suspenso na organização, mas ainda membro do workspace do Bitbucket (não ligado à org):
         # continua com acesso aos repositórios — quase sempre alguém que saiu.
-        d["bb_pendente"] = d["bitbucket"] and not d["ativo"] and not d["ignorado"]
+        d["bb_pendente"] = d["bitbucket"] and not d["ativo"] and not d["ignorado_bb"]
         d["fora_da_org"] = d["account_type"] == "bitbucket"
         d["bb_sem_uso"] = any(p["key"] == "bitbucket" and p["sem_uso"] for p in d["products"])
         # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.
-        d["pode_suspender"] = d["ativo"] and not d["ignorado"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
+        d["pode_suspender"] = d["ativo"] and not d["ignorado_atl"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
         # "Sem uso" da Atlassian = cobrança de Jira/Confluence/...: o Bitbucket tem contagem própria (bb_sem_uso).
         atl_prods = [p for p in d["products"] if p["key"] != "bitbucket"]
         d["sem_uso"] = d["ativo"] and bool(atl_prods) and all(p["sem_uso"] for p in atl_prods) and not any(p.get("sem_data") for p in atl_prods)
@@ -2348,8 +2361,9 @@ def atlassian_suspender(req: AtlSuspenderRequest, request: Request):
                 continue
             m = {"matricula": "", "person_name": u["name"], "platform": "jira", "account_email": u["email"]}
             base = {"account_id": aid, "name": u["name"], "email": u["email"]}
-            if u["email"] in protected or u["ignorado"]:
-                why = "Conta protegida (OFFBOARDING_PROTECTED_EMAILS)" if u["email"] in protected else "Na lista de ignorados (ATLASSIAN_IGNORAR)"
+            if u["email"] in protected or u["ignorado_atl"]:
+                why = ("Conta protegida (OFFBOARDING_PROTECTED_EMAILS)" if u["email"] in protected
+                       else "Na lista de ignorados (ATLASSIAN_IGNORAR)" if u["ignorado"] else f"Exceção da Atlassian até {u['excecao_atl']['ate']}")
                 _log_action(conn, m, "desativar", "bloqueado", why, actor)
                 results.append({**base, "status": "bloqueado", "detail": why})
             elif not real:
@@ -2376,12 +2390,15 @@ def atlassian_suspender(req: AtlSuspenderRequest, request: Request):
 
 class AtlExcecaoRequest(BaseModel):
     account_id: str
+    escopo: str = "atlassian"        # atlassian | bitbucket
     dias: int = 90
     motivo: str = ""
 
 @app.post("/atlassian/excecoes")
 def atlassian_excecao_criar(req: AtlExcecaoRequest, request: Request):
     """Mantém a pessoa como está por N dias (fora de alertas e do sem uso); depois volta a aparecer."""
+    if req.escopo not in ("atlassian", "bitbucket"):
+        raise HTTPException(status_code=400, detail="Escopo inválido (atlassian ou bitbucket).")
     if req.dias not in (30, 90, 180, 365):
         raise HTTPException(status_code=400, detail="Prazo inválido (30, 90, 180 ou 365 dias).")
     conn = get_db()
@@ -2391,20 +2408,20 @@ def atlassian_excecao_criar(req: AtlExcecaoRequest, request: Request):
         if not u:
             raise HTTPException(status_code=404, detail="Pessoa não encontrada (rode o sync da Atlassian).")
         ate = (datetime.utcnow() + timedelta(days=req.dias)).strftime("%Y-%m-%d")
-        conn.execute("""INSERT INTO atlassian_excecoes (account_id, nome, email, motivo, ate, criado_por) VALUES (?,?,?,?,?,?)
-            ON CONFLICT(account_id) DO UPDATE SET motivo=excluded.motivo, ate=excluded.ate, criado_por=excluded.criado_por,
-            criado_em=CURRENT_TIMESTAMP""", (req.account_id, u["name"], u["email"], req.motivo.strip()[:200], ate, _actor(request)))
+        conn.execute("""INSERT INTO atlassian_excecoes (account_id, escopo, nome, email, motivo, ate, criado_por) VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(account_id, escopo) DO UPDATE SET motivo=excluded.motivo, ate=excluded.ate, criado_por=excluded.criado_por,
+            criado_em=CURRENT_TIMESTAMP""", (req.account_id, req.escopo, u["name"], u["email"], req.motivo.strip()[:200], ate, _actor(request)))
         conn.commit()
     finally:
         conn.close()
     return {"ok": True, "ate": ate}
 
 @app.delete("/atlassian/excecoes/{account_id}")
-def atlassian_excecao_remover(account_id: str):
+def atlassian_excecao_remover(account_id: str, escopo: str = "atlassian"):
     conn = get_db()
     try:
         _atl_tables(conn)
-        conn.execute("DELETE FROM atlassian_excecoes WHERE account_id=?", (account_id,))
+        conn.execute("DELETE FROM atlassian_excecoes WHERE account_id=? AND escopo=?", (account_id, escopo))
         conn.commit()
     finally:
         conn.close()

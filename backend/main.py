@@ -21,7 +21,7 @@ import offboarding
 
 load_dotenv()
 
-app = FastAPI(title="AccessGuard API")
+app = FastAPI(title="Painel de Licenças e Acessos API")
 
 # CORS: o frontend é servido pelo mesmo host/origin via nginx (chama /api), então
 # não precisa de CORS no uso normal. Mantemos configurável por env para casos
@@ -201,6 +201,11 @@ def init_db():
     conn.close()
 
 init_db()
+
+# Login do painel (sessão por cookie; o nginx confere em /auth/check). Ver auth.py.
+import auth  # noqa: E402
+auth.init(get_db)
+app.include_router(auth.router)
 
 # Palavras que identificam uma licen\u00e7a 365 como GRATUITA ou TESTE (n\u00e3o conta como licen\u00e7a paga)
 FREE_LICENSE_KEYWORDS = ['viral', 'exploratory', 'free', 'standard', 'dev', 'stream', 'spza', 'trial', 'adhoc', 'unlicensed']

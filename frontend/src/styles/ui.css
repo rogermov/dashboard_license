@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────────────────────
-   AccessGuard — componentes de interface.
+   Painel de Licenças e Acessos — componentes de interface.
    Só usa variáveis de tokens.css. Prefira estas classes a style={{...}} inline:
    assim uma mudança de visual é feita em um lugar e vale para todas as telas.
    ───────────────────────────────────────────────────────────────────────────── */
@@ -293,3 +293,73 @@ a { color: var(--brand); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ── Login ─────────────────────────────────────────────────────────────────── */
+.login { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(380px, .9fr); background: var(--canvas); }
+.login__hero { position: relative; overflow: hidden; background: linear-gradient(155deg, #261a66 0%, #17184a 45%, var(--ink) 100%); color: #fff; padding: 40px 56px; display: flex; flex-direction: column; justify-content: space-between; gap: 32px; }
+.login__hero::before { content: ""; position: absolute; inset: auto -20% -35% auto; width: 620px; height: 620px; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(65, 176, 230, .2), transparent 70%); pointer-events: none; }
+.login__hero::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;
+  background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+  background-size: 32px 32px; mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent); }
+.login__hero > * { position: relative; z-index: 1; }
+.login__brand { display: flex; align-items: center; gap: 12px; font-weight: 500; font-size: 16px; color: #D7DEEA; }
+.login__logo { height: 52px; width: auto; display: block; }
+.login__divider { width: 1px; height: 34px; background: rgba(255,255,255,.25); margin: 0 6px; }
+.login__pitch { max-width: 520px; }
+.login__pitch h1 { font-size: 34px; line-height: 1.2; font-weight: 600; letter-spacing: -.01em; margin: 0 0 32px; }
+.login__pitch h1 span { color: #41B0E6; }
+.login__pitch ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 20px; }
+.login__pitch li { display: flex; gap: 14px; align-items: flex-start; }
+.login__pitch li > svg { flex-shrink: 0; margin-top: 2px; color: #41B0E6; padding: 7px; box-sizing: content-box;
+  border-radius: var(--r-md); background: rgba(65, 176, 230, .12); }
+.login__pitch strong { display: block; font-size: 15px; font-weight: 600; }
+.login__pitch p { margin: 3px 0 0; color: #A9B4C4; font-size: 14px; line-height: 1.45; }
+.login__foot { color: #7A879B; font-size: 12px; margin: 0; }
+.login__panel { display: flex; align-items: center; justify-content: center; padding: 32px; }
+.login__card { width: min(380px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2); padding: 32px; animation: fadeUp var(--dur-med) var(--ease-out) both; }
+.login__card-logo { display: block; height: 46px; width: auto; margin-bottom: 22px; }
+.login__card h2 { margin: 0; font-size: var(--text-xl); font-weight: 600; color: var(--ink); }
+.login__sub { margin: 4px 0 24px; color: var(--muted); font-size: var(--text-md); }
+.login__field { display: grid; gap: 6px; margin-bottom: 16px; font-size: var(--text-sm); font-weight: 500; color: var(--ink-2); }
+.login__field .input { width: 100%; height: 44px; font-size: var(--text-md); }
+.login__pwd { position: relative; }
+.login__pwd .input { padding-right: 44px; }
+.login__eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; border: 0; background: none;
+  color: var(--muted); cursor: pointer; border-radius: var(--r-sm); display: flex; align-items: center; justify-content: center; }
+.login__eye:hover { color: var(--ink); background: var(--surface-2); }
+.login__erro { margin: -4px 0 16px; padding: 10px 12px; border-radius: var(--r-md); background: var(--danger-soft); border: 1px solid var(--danger-line);
+  color: #8A1C12; font-size: var(--text-sm); }
+.login__btn { width: 100%; height: 44px; font-size: var(--text-md); font-weight: 600; }
+.login__hint { margin: 16px 0 0; text-align: center; color: var(--subtle); font-size: var(--text-xs); }
+@media (max-width: 860px) {
+  .login { grid-template-columns: 1fr; }
+  .login__hero { display: none; }
+  .login__card { box-shadow: none; }
+}
+
+/* Usuário logado (topo) */
+.usermenu { position: relative; }
+.usermenu__btn { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px 0 4px; border-radius: var(--r-pill);
+  border: 1px solid rgba(255,255,255,.14); background: transparent; color: #fff; cursor: pointer; font: inherit; font-size: var(--text-sm); }
+.usermenu__btn:hover { background: rgba(255,255,255,.06); }
+.usermenu__avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--brand); color: #fff; display: flex; align-items: center;
+  justify-content: center; font-weight: 600; font-size: 12px; text-transform: uppercase; }
+.usermenu__pop { position: absolute; right: 0; top: calc(100% + 8px); min-width: 200px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-2); padding: 6px; z-index: 60; }
+.usermenu__pop button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 0; background: none; border-radius: var(--r-sm);
+  font: inherit; font-size: var(--text-md); color: var(--ink); cursor: pointer; text-align: left; }
+.usermenu__pop button:hover { background: var(--surface-2); }
+.usermenu__who { padding: 8px 10px 10px; border-bottom: 1px solid var(--line-soft); margin-bottom: 4px; font-size: var(--text-xs); color: var(--muted); }
+.usermenu__who strong { display: block; color: var(--ink); font-size: var(--text-md); }
+
+/* Logo no topo do painel */
+.topnav__logo { height: 30px; width: auto; display: block; }
+.topnav__divider { width: 1px; height: 24px; background: rgba(255,255,255,.2); }
+@media (max-width: 860px) { .topnav__brand > span:last-child, .topnav__divider { display: none; } }
+/* Login nas cores da Comporte (azul-marinho do logo + azul-claro) */
+.login__btn.btn--primary { background: #2B1A71; border-color: #2B1A71; }
+.login__btn.btn--primary:not(:disabled):hover { background: #1F1355; border-color: #1F1355; }
+.login__btn.btn--primary:disabled { background: #9C95C4; border-color: #9C95C4; }
+.login .input:focus { border-color: #41B0E6; box-shadow: 0 0 0 3px rgba(65, 176, 230, .2); outline: none; }

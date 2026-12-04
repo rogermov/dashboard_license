@@ -3,6 +3,8 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import TopNav from './components/TopNav.jsx';
 import { OffboardingProvider } from './hooks/useOffboarding.jsx';
 import { Spinner } from './components/ui.jsx';
+import { AuthProvider, useAuth } from './hooks/useAuth.jsx';
+import Login from './pages/Login.jsx';
 
 // Lazy-load: cada tela só carrega (e só busca dados) quando é aberta.
 const OffboardingLayout = lazy(() => import('./pages/offboarding/OffboardingLayout.jsx'));
@@ -18,6 +20,18 @@ const Sistemas = lazy(() => import('./pages/Sistemas.jsx'));
 const Legacy = ({ children }) => <div className="page">{children}</div>;
 
 export default function App() {
+  return <AuthProvider><Portao /></AuthProvider>;
+}
+
+// Sem sessão: só a tela de login (o painel nem monta, então não busca dados).
+function Portao() {
+  const { user } = useAuth();
+  if (user === undefined) return <div className="empty" style={{ minHeight: '100vh' }}><Spinner /> Carregando…</div>;
+  if (!user) return <Login />;
+  return <Painel />;
+}
+
+function Painel() {
   return (
     <OffboardingProvider>
       <TopNav />

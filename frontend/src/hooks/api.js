@@ -16,7 +16,12 @@ async function fetchJson(url, options = {}) {
       const body = await res.json();
       if (body && body.detail) msg = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
     } catch { /* corpo não-JSON: mantém o status */ }
-    if (res.status === 401) msg = 'Não autenticado (sessão expirou?). Recarregue a página para entrar de novo.';
+    // Sessão expirou (ou não existe): volta para a tela de login. No próprio login, o 401
+    // é "senha errada" e a mensagem do backend é mostrada no formulário.
+    if (res.status === 401 && !url.endsWith('/auth/login')) {
+      msg = 'Sua sessão expirou. Entre de novo.';
+      window.dispatchEvent(new Event('painel:401'));
+    }
     const err = new Error(msg);
     err.status = res.status;
     throw err;

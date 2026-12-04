@@ -2113,6 +2113,12 @@ import atlassian_integration as atl_api  # noqa: E402
 
 ATL_SEM_USO_DIAS = int(os.getenv("ATLASSIAN_SEM_USO_DIAS", "90"))
 
+def _atl_ignorar() -> set:
+    """ATLASSIAN_IGNORAR (.env, e-mails separados por vírgula): gestores e o próprio time de TI.
+    Nunca aparecem como sem uso nem pendentes no Bitbucket, não entram nos alertas e o painel não
+    deixa suspender. Continuam contando como pessoas com acesso (são cobradas)."""
+    return {e.strip().lower() for e in os.getenv("ATLASSIAN_IGNORAR", "").split(",") if e.strip()}
+
 def _atl_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_users (
         account_id TEXT PRIMARY KEY, email TEXT, name TEXT, status TEXT, membership TEXT, account_type TEXT,
@@ -2200,22 +2206,23 @@ def atlassian_sync():
 
 def _atl_rows(conn) -> list:
     _atl_tables(conn)
-    out = []
+    out, ignorar = [], _atl_ignorar()
     for r in conn.execute("SELECT * FROM atlassian_users"):
         d = dict(r)
         d["products"] = json.loads(d["products"] or "[]")
+        d["ignorado"] = (d["email"] or "").lower() in ignorar
         for p in d["products"]:
             p["dias"] = _atl_dias(p.get("last_active"))
-            p["sem_uso"] = (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
+            p["sem_uso"] = (not d["ignorado"]) and (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
         d["ativo"] = _atl_ativo(d)
         d["dias"] = _atl_dias(d["last_active"])
         d["bitbucket"] = any(p["key"] == "bitbucket" for p in d["products"])
         # Suspenso na organização, mas ainda membro do workspace do Bitbucket (não ligado à org):
         # continua com acesso aos repositórios — quase sempre alguém que saiu.
-        d["bb_pendente"] = d["bitbucket"] and not d["ativo"]
+        d["bb_pendente"] = d["bitbucket"] and not d["ativo"] and not d["ignorado"]
         d["fora_da_org"] = d["account_type"] == "bitbucket"
         # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.
-        d["pode_suspender"] = d["ativo"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
+        d["pode_suspender"] = d["ativo"] and not d["ignorado"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
         d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"]) and not any(p.get("sem_data") for p in d["products"])
         out.append(d)
     return out
@@ -2241,6 +2248,7 @@ def _atl_resumo(conn) -> dict:
             "erro": sync["error"] if sync else None,
             "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and any(p["key"] != "bitbucket" for p in u["products"])),
             "suspensos": sum(1 for u in rows if not u["ativo"]), "sem_uso": sum(1 for u in rows if u["sem_uso"]),
+            "ignorados": sum(1 for u in rows if u["ignorado"]),
             "produtos": sorted(prods.values(), key=lambda x: -x["ativos"])}
 
 def _atl_suspender(conn, email):
@@ -2250,6 +2258,8 @@ def _atl_suspender(conn, email):
         AND status='active' AND membership='active'""", (email,)).fetchone()
     if not u:
         raise Exception("Nenhum acesso ativo na Atlassian com esse e-mail (já suspenso? rode o sync da Atlassian)")
+    if email.lower() in _atl_ignorar():
+        raise Exception("Pessoa na lista de ignorados da Atlassian (ATLASSIAN_IGNORAR): não é suspensa pelo painel")
     if not u["directory_id"]:
         raise Exception("Diretório da conta desconhecido: rode o sync da Atlassian e tente de novo")
     atl_api.suspender(u["directory_id"], u["account_id"])
@@ -2298,9 +2308,10 @@ def atlassian_suspender(req: AtlSuspenderRequest, request: Request):
                 continue
             m = {"matricula": "", "person_name": u["name"], "platform": "jira", "account_email": u["email"]}
             base = {"account_id": aid, "name": u["name"], "email": u["email"]}
-            if u["email"] in protected:
-                _log_action(conn, m, "desativar", "bloqueado", "Conta protegida (OFFBOARDING_PROTECTED_EMAILS)", actor)
-                results.append({**base, "status": "bloqueado", "detail": "Conta protegida"})
+            if u["email"] in protected or u["ignorado"]:
+                why = "Conta protegida (OFFBOARDING_PROTECTED_EMAILS)" if u["email"] in protected else "Na lista de ignorados (ATLASSIAN_IGNORAR)"
+                _log_action(conn, m, "desativar", "bloqueado", why, actor)
+                results.append({**base, "status": "bloqueado", "detail": why})
             elif not real:
                 det = "Simulação: nada foi alterado" + ("" if _actions_enabled() else " (ações desligadas no servidor)")
                 _log_action(conn, m, "desativar", "simulado", det, actor)

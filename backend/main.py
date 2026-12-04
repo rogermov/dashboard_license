@@ -546,7 +546,9 @@ def docusign_status():
     # 254 reais que a própria DocuSign mostra). Agregamos por e-mail: a pessoa é
     # Professional se tiver licença Professional em QUALQUER conta.
     per_email = {}  # email -> {"pro": bool, "can_send": bool}
-    for row in c.execute("SELECT account_id, email, raw_json FROM docusign_users").fetchall():
+    # Só ativos/pendentes: usuário FECHADO não ocupa licença (o banco guarda o registro antigo,
+    # e a importação de licença pode ainda dizer "Professional" para ele).
+    for row in c.execute("SELECT account_id, email, raw_json FROM docusign_users WHERE status IN ('active','pending')").fetchall():
         email = (row["email"] or "").lower().strip()
         if not email: continue
         raw = json.loads(row["raw_json"] or "{}")
@@ -663,7 +665,10 @@ def docusign_users(account_id: str="", status: str="", search: str="", profile: 
         query = "SELECT account_id, email, name, status, account_name, imported_at, raw_json FROM docusign_users WHERE 1=1"
         params = []
         if account_id: query+=" AND account_id=?"; params.append(account_id)
-        if status:     query+=" AND status=?"; params.append(status)
+        # Padrão: só quem tem acesso hoje (ativos e pendentes). "closed" = removidos; "todos" = tudo.
+        if status == "todos": pass
+        elif status:   query+=" AND status=?"; params.append(status)
+        else:          query+=" AND status IN ('active','pending')"
         if search:
             query+=" AND (LOWER(email) LIKE ? OR LOWER(name) LIKE ?)"
             params.extend([f"%{search.lower()}%", f"%{search.lower()}%"])
@@ -694,7 +699,7 @@ def docusign_users(account_id: str="", status: str="", search: str="", profile: 
             if license and license != license_type: continue
 
             # GAP: paga Professional mas o perfil não permite enviar — TI atribuiu a licença errada
-            is_gap = bool(real_norm == "Professional" and not can_send)
+            is_gap = bool(real_norm == "Professional" and not can_send and d["status"] in ("active", "pending"))
             if gap_only and not is_gap: continue
 
             d["permission_profile"] = p

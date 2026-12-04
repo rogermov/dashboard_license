@@ -1,5 +1,5 @@
 /* ─────────────────────────────────────────────────────────────────────────────
-   AccessGuard — tokens de design (direção "Fila de trabalho")
+   Painel de Licenças e Acessos — tokens de design (direção "Fila de trabalho")
 
    ÚNICO lugar para trocar cores, fontes, raios e sombras. Componentes usam só
    estas variáveis (via classes em ui.css). Para mudar o visual do painel inteiro,

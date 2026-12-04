@@ -1602,7 +1602,7 @@ import graph_integration as graph_api
 import docusign_integration as ds_api
 from fastapi import Request
 
-API_PLATFORMS = ("365", "google", "docusign")
+API_PLATFORMS = ("365", "google", "docusign", "jira")
 MAX_BATCH = 25
 
 def _actions_allowed() -> bool:
@@ -1799,7 +1799,9 @@ def _deactivate(conn, m, remove_licenses):
             closed.append(acc_name)
         conn.execute("DELETE FROM platform_users WHERE platform='docusign' AND LOWER(email)=?", (email,))
         return f"Acesso fechado no DocuSign: {', '.join(closed)}", {"accounts": closed}
-    # Plataformas sem API (Lucid, Jira, Bitbucket): registra que foi feito à mão.
+    if m["platform"] == "jira" and atl_api.configurado():
+        return _atl_suspender(conn, email)
+    # Plataformas sem API (Lucid, Bitbucket; Jira sem chave configurada): registra que foi feito à mão.
     conn.execute("DELETE FROM platform_users WHERE platform=? AND LOWER(email)=?", (m["platform"], email))
     return "Marcado como desativado manualmente", None
 
@@ -1872,7 +1874,7 @@ def offboarding_deactivate(req: DeactivateRequest, request: Request):
                 continue
             try:
                 det, extra = _deactivate(conn, m, req.remove_licenses and m["platform"] == "365")
-                status = "ok" if m["platform"] in API_PLATFORMS else "manual"
+                status = "manual" if det.startswith("Marcado como desativado manualmente") else "ok"
                 _log_action(conn, m, "desativar", status, det, actor, extra)
                 results.append({**base, "status": status, "detail": det})
             except Exception as e:
@@ -1915,6 +1917,11 @@ def _alertas_resolvidos(conn, rows) -> dict:
                 u = conn.execute("SELECT status FROM google_users WHERE LOWER(email)=?", (em,)).fetchone()
                 if u is not None and u["status"] == "suspended":
                     out[r["id"]] = "Conta já está suspensa no Google"
+            elif r["platform"] == "jira":
+                _atl_tables(conn)
+                u = conn.execute("SELECT membership FROM atlassian_users WHERE LOWER(email)=?", (em,)).fetchone()
+                if u is not None and u["membership"] == "suspended":
+                    out[r["id"]] = "Acesso já está suspenso na Atlassian"
     return out
 
 @app.get("/offboarding/actions")
@@ -1935,7 +1942,7 @@ def offboarding_actions(search: str = "", limit: int = 500):
         if r["id"] in resolvido:
             r["resolvido"] = resolvido[r["id"]]
         r["can_reactivate"] = (r["status"] == "ok" and r["id"] not in undone and (
-            (r["action"] == "desativar" and r["platform"] in ("365", "google")) or r["action"] in ("downgrade", "licenca")))
+            (r["action"] == "desativar" and r["platform"] in ("365", "google", "jira")) or r["action"] in ("downgrade", "licenca")))
     return rows
 
 class ReactivateRequest(BaseModel):
@@ -1952,7 +1959,7 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
     try:
         a = conn.execute("SELECT * FROM offboarding_actions WHERE id=? AND action IN ('desativar','downgrade','licenca') AND status='ok'",
                          (req.action_id,)).fetchone()
-        if not a or (a["action"] == "desativar" and a["platform"] not in ("365", "google")):
+        if not a or (a["action"] == "desativar" and a["platform"] not in ("365", "google", "jira")):
             raise HTTPException(status_code=400, detail="Essa ação não pode ser desfeita por aqui.")
         if conn.execute("SELECT 1 FROM offboarding_actions WHERE action='reativar' AND status='ok' AND extra=?",
                         (str(a["id"]),)).fetchone():
@@ -1988,6 +1995,8 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
                 graph_api.add_licenses(token, key, skus)
                 conn.execute("UPDATE ms365_users SET account_enabled=1 WHERE LOWER(email)=? OR LOWER(upn)=?", (email, email))
                 det = "Entrada liberada" + (f"; {len(skus)} licença(s) devolvida(s)" if skus else "")
+            elif a["platform"] == "jira":
+                det = _atl_restaurar(conn, email, json.loads(a["extra"] or "{}"))
             else:
                 _google_post("unsuspend", email)
                 conn.execute("UPDATE google_users SET status='active' WHERE LOWER(email)=?", (email,))
@@ -2001,7 +2010,7 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
         conn.execute("""INSERT INTO offboarding_actions (matricula, person_name, platform, account_email, action,
             status, detail, extra, actor) VALUES (?,?,?,?,?,?,?,?,?)""",
             (m["matricula"], m["person_name"], m["platform"], email, "reativar", "ok", det, str(a["id"]), actor))
-        if a["action"] == "desativar":   # downgrade/troca de licença não tem match de offboarding
+        if a["action"] == "desativar" and m["matricula"]:   # downgrade/troca de licença/sem uso não tem match de offboarding
             conn.execute("""INSERT INTO offboarding_decisions (matricula, platform, account_email, decision) VALUES (?,?,?,'rejeitar')
                 ON CONFLICT(matricula, platform, account_email) DO UPDATE SET decision='rejeitar', decided_at=CURRENT_TIMESTAMP""",
                 (m["matricula"], m["platform"], email))
@@ -2093,7 +2102,7 @@ if ($Executar) {{ Stop-Transcript | Out-Null; Write-Host "`nConcluído. Log salv
     return Response(("\ufeff" + script.replace("\n", "\r\n")).encode("utf-8"), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="desativar-ad-local.ps1"'})
 
-# ─── Atlassian Cloud (Jira, Confluence, JSM...) — só leitura ─────────────────
+# ─── Atlassian Cloud (Jira, Confluence, JSM...) ──────────────────────────────
 # Sync diário pela Admin API da organização (atlassian_integration.py). Alimenta:
 # - a aba Sistemas → Atlassian (quem tem acesso a cada produto e quando usou por último);
 # - o Offboarding: as contas ATIVAS entram como plataforma 'jira' (antes vinha de planilha);
@@ -2108,6 +2117,8 @@ def _atl_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_users (
         account_id TEXT PRIMARY KEY, email TEXT, name TEXT, status TEXT, membership TEXT, account_type TEXT,
         added_to_org TEXT, products TEXT, last_active TEXT, synced_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    if "directory_id" not in {c[1] for c in conn.execute("PRAGMA table_info(atlassian_users)")}:
+        conn.execute("ALTER TABLE atlassian_users ADD COLUMN directory_id TEXT")
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1), synced_at TEXT, total INTEGER, error TEXT)""")
 
@@ -2159,9 +2170,9 @@ def atlassian_sync():
         for u in users:
             lasts = [p["last_active"] for p in u["products"] if p.get("last_active")]
             conn.execute("""INSERT INTO atlassian_users (account_id, email, name, status, membership, account_type, added_to_org,
-                products, last_active) VALUES (?,?,?,?,?,?,?,?,?)""",
+                products, last_active, directory_id) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (u["account_id"], u["email"], u["name"], u["status"], u["membership"], u["account_type"], u["added_to_org"],
-                 json.dumps(u["products"]), max(lasts) if lasts else None))
+                 json.dumps(u["products"]), max(lasts) if lasts else None, u.get("directory_id")))
         # Offboarding: quem tem acesso HOJE (ativo e com algum produto) entra como plataforma 'jira'.
         conn.execute("DELETE FROM platform_users WHERE platform='jira'")
         if atl_api.bitbucket_configurado() and bb_n:
@@ -2198,7 +2209,14 @@ def _atl_rows(conn) -> list:
             p["sem_uso"] = (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
         d["ativo"] = _atl_ativo(d)
         d["dias"] = _atl_dias(d["last_active"])
-        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"])             and not any(p.get("sem_data") for p in d["products"])
+        d["bitbucket"] = any(p["key"] == "bitbucket" for p in d["products"])
+        # Suspenso na organização, mas ainda membro do workspace do Bitbucket (não ligado à org):
+        # continua com acesso aos repositórios — quase sempre alguém que saiu.
+        d["bb_pendente"] = d["bitbucket"] and not d["ativo"]
+        d["fora_da_org"] = d["account_type"] == "bitbucket"
+        # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.
+        d["pode_suspender"] = d["ativo"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
+        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"]) and not any(p.get("sem_data") for p in d["products"])
         out.append(d)
     return out
 
@@ -2208,7 +2226,7 @@ def _atl_resumo(conn) -> dict:
     for u in rows:
         for p in u["products"]:
             x = prods.setdefault(p["key"], {"key": p["key"], "nome": p["nome"], "ativos": 0, "suspensos": 0, "sem_uso": 0})
-            if u["ativo"]:
+            if u["ativo"] or p["key"] == "bitbucket":   # Bitbucket: membro do workspace = acesso
                 x["ativos"] += 1
                 if p["sem_uso"]:
                     x["sem_uso"] += 1
@@ -2216,11 +2234,94 @@ def _atl_resumo(conn) -> dict:
                 x["suspensos"] += 1
     sync = conn.execute("SELECT synced_at, total, error FROM atlassian_sync WHERE id=1").fetchone()
     return {"configurado": atl_api.configurado(), "bitbucket_configurado": atl_api.bitbucket_configurado(), "sem_uso_dias": ATL_SEM_USO_DIAS,
+            "acoes_ligadas": _actions_enabled(),
+            "bitbucket": {"membros": sum(1 for u in rows if u["bitbucket"]), "suspensos_na_org": sum(1 for u in rows if u["bb_pendente"]),
+                          "fora_da_org": sum(1 for u in rows if u["fora_da_org"])},
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
             "erro": sync["error"] if sync else None,
-            "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and u["products"]),
+            "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and any(p["key"] != "bitbucket" for p in u["products"])),
             "suspensos": sum(1 for u in rows if not u["ativo"]), "sem_uso": sum(1 for u in rows if u["sem_uso"]),
             "produtos": sorted(prods.values(), key=lambda x: -x["ativos"])}
+
+def _atl_suspender(conn, email):
+    """Suspende o acesso à organização (todos os produtos; deixa de ser cobrado). Devolve (detalhe, extra)."""
+    _atl_tables(conn)
+    u = conn.execute("""SELECT account_id, directory_id, name, products FROM atlassian_users WHERE LOWER(email)=?
+        AND status='active' AND membership='active'""", (email,)).fetchone()
+    if not u:
+        raise Exception("Nenhum acesso ativo na Atlassian com esse e-mail (já suspenso? rode o sync da Atlassian)")
+    if not u["directory_id"]:
+        raise Exception("Diretório da conta desconhecido: rode o sync da Atlassian e tente de novo")
+    atl_api.suspender(u["directory_id"], u["account_id"])
+    conn.execute("UPDATE atlassian_users SET membership='suspended' WHERE account_id=?", (u["account_id"],))
+    conn.execute("DELETE FROM platform_users WHERE platform='jira' AND LOWER(email)=?", (email,))
+    prods = [p.get("nome") for p in json.loads(u["products"] or "[]") if p.get("key") != "bitbucket"]
+    det = "Acesso suspenso na Atlassian" + (f" ({', '.join(prods)})" if prods else "") + "; deixa de ser cobrado"
+    return det, {"account_id": u["account_id"], "directory_id": u["directory_id"]}
+
+def _atl_restaurar(conn, email, extra):
+    _atl_tables(conn)
+    aid, did = extra.get("account_id"), extra.get("directory_id")
+    if not aid:
+        u = conn.execute("SELECT account_id, directory_id FROM atlassian_users WHERE LOWER(email)=?", (email,)).fetchone()
+        if not u:
+            raise Exception("Conta não encontrada na Atlassian (rode o sync)")
+        aid, did = u["account_id"], u["directory_id"]
+    atl_api.restaurar(did, aid)
+    conn.execute("UPDATE atlassian_users SET membership='active' WHERE account_id=?", (aid,))
+    return "Acesso restaurado na Atlassian"
+
+class AtlSuspenderRequest(BaseModel):
+    mode: str = "simular"            # simular | aplicar
+    account_ids: list[str] = []
+
+@app.post("/atlassian/suspender")
+def atlassian_suspender(req: AtlSuspenderRequest, request: Request):
+    """Suspende quem está ativo e sem uso (escolhidos na tela). Cada um vai para o Histórico com desfazer."""
+    if req.mode not in ("simular", "aplicar"):
+        raise HTTPException(status_code=400, detail="Modo inválido.")
+    if not req.account_ids:
+        raise HTTPException(status_code=400, detail="Escolha pelo menos uma pessoa.")
+    if len(req.account_ids) > MAX_BATCH:
+        raise HTTPException(status_code=400, detail=f"Máximo de {MAX_BATCH} pessoas por vez.")
+    real = req.mode == "aplicar" and _actions_enabled()
+    actor, protected = _actor(request), _protected_emails()
+    conn = get_db()
+    results = []
+    try:
+        rows = {u["account_id"]: u for u in _atl_rows(conn)}
+        for aid in req.account_ids:
+            u = rows.get(aid)
+            if not u or not u["ativo"] or not u["email"]:
+                results.append({"account_id": aid, "name": (u or {}).get("name"), "email": (u or {}).get("email"),
+                                "status": "erro", "detail": "Não está mais ativo (recarregue)"})
+                continue
+            m = {"matricula": "", "person_name": u["name"], "platform": "jira", "account_email": u["email"]}
+            base = {"account_id": aid, "name": u["name"], "email": u["email"]}
+            if u["email"] in protected:
+                _log_action(conn, m, "desativar", "bloqueado", "Conta protegida (OFFBOARDING_PROTECTED_EMAILS)", actor)
+                results.append({**base, "status": "bloqueado", "detail": "Conta protegida"})
+            elif not real:
+                det = "Simulação: nada foi alterado" + ("" if _actions_enabled() else " (ações desligadas no servidor)")
+                _log_action(conn, m, "desativar", "simulado", det, actor)
+                results.append({**base, "status": "simulado", "detail": det})
+            else:
+                motivo = f"sem uso há {ATL_SEM_USO_DIAS}+ dias" if u["sem_uso"] else "escolhido na tela"
+                try:
+                    det, extra = _atl_suspender(conn, u["email"])
+                    det += f" · {motivo}"
+                    _log_action(conn, m, "desativar", "ok", det, actor, extra)
+                    results.append({**base, "status": "ok", "detail": det})
+                except Exception as e:
+                    _log_action(conn, m, "desativar", "erro", str(e)[:500], actor)
+                    results.append({**base, "status": "erro", "detail": str(e)[:300]})
+            conn.commit()
+    finally:
+        conn.close()
+    if real:
+        _safe_rebuild_offboarding()
+    return {"simulated": not real, "results": results,
+            "ok": sum(r["status"] == "ok" for r in results), "errors": sum(r["status"] == "erro" for r in results)}
 
 @app.get("/atlassian/status")
 def atlassian_status():
@@ -2237,7 +2338,7 @@ def atlassian_users():
         rows = _atl_rows(conn)
     finally:
         conn.close()
-    rows.sort(key=lambda u: (not u["ativo"], not u["sem_uso"], (u["name"] or "").lower()))
+    rows.sort(key=lambda u: (not u["bb_pendente"], not u["ativo"], not u["sem_uso"], (u["name"] or "").lower()))
     return rows
 
 # ─── Google: contas JÁ suspensas que ainda seguram licença Enterprise ───────

@@ -4,8 +4,8 @@ import { api } from '../hooks/api.js';
 import { Notice, PlatformTag, Spinner, cx } from './ui.jsx';
 
 // Plataformas com desativação via API; as demais só são marcadas como feitas à mão.
-export const API_PLATFORMS = ['365', 'google', 'docusign'];
-const ACTION_TEXT = { '365': 'Bloquear entrada e derrubar sessões', google: 'Suspender conta', docusign: 'Fechar acesso (todas as contas)' };
+export const API_PLATFORMS = ['365', 'google', 'docusign', 'jira'];
+const ACTION_TEXT = { '365': 'Bloquear entrada e derrubar sessões', google: 'Suspender conta', docusign: 'Fechar acesso (todas as contas)', jira: 'Suspender acesso na Atlassian' };
 const RESULT = {
   ok: ['var(--success)', CheckCircle2], manual: ['var(--success)', CheckCircle2], simulado: ['var(--info)', CheckCircle2],
   erro: ['var(--danger)', XCircle], bloqueado: ['var(--warning)', XCircle],

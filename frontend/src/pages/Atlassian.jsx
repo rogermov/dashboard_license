@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Download, Search, Clock, PauseCircle } from 'lucide-react';
+import { RefreshCw, Download, Search, Clock, PauseCircle, ExternalLink } from 'lucide-react';
 import { api } from '../hooks/api.js';
 import { exportCSV } from '../lib/csv.js';
 import { Badge, Notice, Skeleton, Spinner, cx } from '../components/ui.jsx';
@@ -179,6 +179,17 @@ export default function Atlassian() {
               </select>
               <button type="button" className="btn btn--ghost btn--sm" onClick={exportar} disabled={!lista.length}><Download size={14} />CSV</button>
             </div>
+
+            {situacao === 'bb_pendente' && st.bitbucket_workspace && lista.length > 0 && (
+              <div className="row" style={{ padding: 12, gap: 12, flexWrap: 'wrap', justifyContent: 'space-between', background: 'var(--surface-2)', borderBottom: '1px solid var(--line-soft)' }}>
+                <span className="small" style={{ flex: 1, minWidth: 260 }}>
+                  Saíram da organização, mas ainda acessam os repositórios. A API do Bitbucket não permite remover membros:
+                  remova no Bitbucket (Gerenciamento de usuários → <em>Remover do workspace</em>). O próximo sync confirma e tira daqui.
+                </span>
+                <a className="btn btn--danger btn--sm" href={`https://bitbucket.org/${encodeURIComponent(st.bitbucket_workspace)}/workspace/settings/user-directory`}
+                  target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Abrir Bitbucket para remover</a>
+              </div>
+            )}
 
             {sel.size > 0 && (
               <div className="row" style={{ padding: 12, gap: 8, flexWrap: 'wrap', background: 'var(--surface-2)', borderBottom: '1px solid var(--line-soft)' }}>

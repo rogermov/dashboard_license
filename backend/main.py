@@ -2234,7 +2234,7 @@ def _atl_resumo(conn) -> dict:
                 x["suspensos"] += 1
     sync = conn.execute("SELECT synced_at, total, error FROM atlassian_sync WHERE id=1").fetchone()
     return {"configurado": atl_api.configurado(), "bitbucket_configurado": atl_api.bitbucket_configurado(), "sem_uso_dias": ATL_SEM_USO_DIAS,
-            "acoes_ligadas": _actions_enabled(),
+            "acoes_ligadas": _actions_enabled(), "bitbucket_workspace": atl_api.bitbucket_config()["workspace"],
             "bitbucket": {"membros": sum(1 for u in rows if u["bitbucket"]), "suspensos_na_org": sum(1 for u in rows if u["bb_pendente"]),
                           "fora_da_org": sum(1 for u in rows if u["fora_da_org"])},
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
@@ -2917,9 +2917,17 @@ def inventario_snapshot(request: Request):
             outras.append({"id": "jira", "nome": "Atlassian (Jira, Confluence...)", "contas": atl["ativos"],
                            "suspensas": atl["suspensos"], "sem_uso": atl["sem_uso"], "sem_uso_dias": atl["sem_uso_dias"],
                            "cobranca": "sob demanda",
-                           "produtos": [{"nome": p["nome"], "ativos": p["ativos"], "sem_uso": p["sem_uso"]} for p in atl["produtos"]]})
+                           "produtos": [{"nome": p["nome"], "ativos": p["ativos"], "sem_uso": p["sem_uso"]}
+                                        for p in atl["produtos"] if p["key"] != "bitbucket"]})
+        bb = (atl or {}).get("bitbucket") or {}
+        if atl and atl["sincronizado_em"] and bb.get("membros"):
+            # Bitbucket: membros do workspace; "pendentes" = suspensos na org que ainda acessam os repositórios.
+            outras.append({"id": "bitbucket", "nome": "Bitbucket", "contas": bb["membros"],
+                           "pendentes": bb["suspensos_na_org"], "fora_da_org": bb["fora_da_org"]})
         for pid, nome in (("jira", "Jira"), ("bitbucket", "Bitbucket"), ("lucid", "Lucid")):
-            if plat.get(pid) and not (pid == "jira" and atl and atl["sincronizado_em"]):
+            if any(o["id"] == pid for o in outras):
+                continue
+            if plat.get(pid):
                 outras.append({"id": pid, "nome": nome, "contas": plat[pid]})
         last_sync = conn.execute("SELECT synced_at FROM ms365_tenant_sync WHERE tenant=?", (M365_PRIMARY,)).fetchone()
         try:

@@ -31,7 +31,7 @@ function ActionsTable({ rows, onReactivate, busy }) {
                 <td>{a.person_name || '—'}{a.matricula && <div className="xs muted mono">{a.matricula}</div>}</td>
                 <td>{a.action === 'modo' ? '—' : <div className="row" style={{ gap: 6 }}><PlatformTag platform={a.platform} /><span className="mono xs">{a.account_email}</span></div>}</td>
                 <td className="small">{ACTION_LABEL[a.action] || a.action}</td>
-                <td style={{ maxWidth: 340 }}><Badge tone={tone}>{label}</Badge><div className="xs muted" style={{ marginTop: 4 }}>{a.detail}</div></td>
+                <td style={{ maxWidth: 340 }}><Badge tone={tone}>{label}</Badge>{a.resolvido && <> <Badge tone="success">Resolvido</Badge></>}<div className="xs muted" style={{ marginTop: 4 }}>{a.detail}</div>{a.resolvido && <div className="xs" style={{ marginTop: 3, color: 'var(--success)' }}>{a.resolvido}</div>}</td>
                 <td className="mono xs muted">{a.actor}</td>
                 <td>{a.can_reactivate && <button type="button" className="btn btn--sm" disabled={busy === a.id} onClick={() => onReactivate(a)}><RotateCcw size={13} />Reativar</button>}</td>
               </tr>
@@ -66,7 +66,8 @@ export default function Verificar() {
   };
   useEffect(() => { load(); }, [q]);
 
-  const alerts = actions.filter(a => a.status === 'alerta' || a.status === 'erro');
+  // Erros/alertas já resolvidos (tentativa posterior deu certo ou a conta já está desativada) saem da lista.
+  const alerts = actions.filter(a => (a.status === 'alerta' || a.status === 'erro') && !a.resolvido);
 
   const reactivate = async (a) => {
     if (!window.confirm(`Reativar ${a.account_email} (${PL[a.platform] || a.platform})? O match será marcado como "Não é a pessoa".`)) return;

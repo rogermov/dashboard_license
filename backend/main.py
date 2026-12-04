@@ -1883,6 +1883,35 @@ def offboarding_deactivate(req: DeactivateRequest, request: Request):
             "ok": sum(r["status"] in ("ok", "manual") for r in results),
             "errors": sum(r["status"] == "erro" for r in results)}
 
+def _alertas_resolvidos(conn, rows) -> dict:
+    """Erros/alertas que já não precisam de atenção → {id: motivo}. Um erro fica resolvido quando
+    uma tentativa POSTERIOR na mesma conta e sistema deu certo (ex.: troca de licença repetida depois
+    de corrigir o Apps Script), ou quando a conta já está no estado desejado (desativada/suspensa)."""
+    out = {}
+    for r in rows:
+        em = (r["account_email"] or "").lower()
+        if not em or r["action"] == "modo":
+            continue
+        later = conn.execute("""SELECT action, created_at FROM offboarding_actions WHERE id>? AND platform=? AND LOWER(account_email)=?
+            AND status IN ('ok','manual') ORDER BY id LIMIT 1""", (r["id"], r["platform"], em)).fetchone()
+        if later:
+            quando = to_brt(later["created_at"]) or ""
+            if len(quando) >= 16:
+                quando = f"{quando[8:10]}/{quando[5:7]}/{quando[:4]} {quando[11:16]}"
+            rot = {"licenca": "troca de licença", "desativar": "desativação", "reativar": "reativação"}.get(later["action"], later["action"])
+            out[r["id"]] = f"Resolvido depois: {rot} feita em {quando}"
+            continue
+        if r["action"] in ("desativar", "revertido"):
+            if r["platform"] == "365":
+                u = conn.execute("SELECT account_enabled FROM ms365_users WHERE LOWER(email)=? OR LOWER(upn)=?", (em, em)).fetchone()
+                if u is not None and not u["account_enabled"]:
+                    out[r["id"]] = "Conta já está desativada no Microsoft 365"
+            elif r["platform"] == "google":
+                u = conn.execute("SELECT status FROM google_users WHERE LOWER(email)=?", (em,)).fetchone()
+                if u is not None and u["status"] == "suspended":
+                    out[r["id"]] = "Conta já está suspensa no Google"
+    return out
+
 @app.get("/offboarding/actions")
 def offboarding_actions(search: str = "", limit: int = 500):
     conn = get_db()
@@ -1894,9 +1923,12 @@ def offboarding_actions(search: str = "", limit: int = 500):
         rows = [dict(r) for r in conn.execute(q + " ORDER BY id DESC LIMIT ?", (*params, min(limit, 2000)))]
         undone = {r[0] for r in conn.execute("SELECT CAST(extra AS INTEGER) FROM offboarding_actions "
                                             "WHERE (action='reativar' AND status='ok') OR action='revertido'")}
+        resolvido = _alertas_resolvidos(conn, [r for r in rows if r["status"] in ("erro", "alerta")])
     finally:
         conn.close()
     for r in rows:
+        if r["id"] in resolvido:
+            r["resolvido"] = resolvido[r["id"]]
         r["can_reactivate"] = (r["status"] == "ok" and r["id"] not in undone and (
             (r["action"] == "desativar" and r["platform"] in ("365", "google")) or r["action"] in ("downgrade", "licenca")))
     return rows

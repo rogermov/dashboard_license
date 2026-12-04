@@ -2258,7 +2258,9 @@ def _atl_rows(conn) -> list:
         d["bb_sem_uso"] = any(p["key"] == "bitbucket" and p["sem_uso"] for p in d["products"])
         # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.
         d["pode_suspender"] = d["ativo"] and not d["ignorado"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
-        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"]) and not any(p.get("sem_data") for p in d["products"])
+        # "Sem uso" da Atlassian = cobrança de Jira/Confluence/...: o Bitbucket tem contagem própria (bb_sem_uso).
+        atl_prods = [p for p in d["products"] if p["key"] != "bitbucket"]
+        d["sem_uso"] = d["ativo"] and bool(atl_prods) and all(p["sem_uso"] for p in atl_prods) and not any(p.get("sem_data") for p in atl_prods)
         out.append(d)
     return out
 

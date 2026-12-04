@@ -2197,6 +2197,11 @@ def _atl_rows(conn) -> list:
             p["dias"] = _atl_dias(p.get("last_active"))
             p["sem_uso"] = (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
         d["ativo"] = _atl_ativo(d)
+        d["bitbucket"] = any(p["key"] == "bitbucket" for p in d["products"])
+        # Suspenso na organização, mas ainda membro do workspace do Bitbucket (não ligado à org):
+        # continua com acesso aos repositórios — quase sempre alguém que saiu.
+        d["bb_pendente"] = d["bitbucket"] and not d["ativo"]
+        d["fora_da_org"] = d["account_type"] == "bitbucket"
         d["dias"] = _atl_dias(d["last_active"])
         d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"])             and not any(p.get("sem_data") for p in d["products"])
         out.append(d)
@@ -2208,7 +2213,7 @@ def _atl_resumo(conn) -> dict:
     for u in rows:
         for p in u["products"]:
             x = prods.setdefault(p["key"], {"key": p["key"], "nome": p["nome"], "ativos": 0, "suspensos": 0, "sem_uso": 0})
-            if u["ativo"]:
+            if u["ativo"] or p["key"] == "bitbucket":   # Bitbucket: membro do workspace = acesso
                 x["ativos"] += 1
                 if p["sem_uso"]:
                     x["sem_uso"] += 1
@@ -2220,6 +2225,8 @@ def _atl_resumo(conn) -> dict:
             "erro": sync["error"] if sync else None,
             "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and u["products"]),
             "suspensos": sum(1 for u in rows if not u["ativo"]), "sem_uso": sum(1 for u in rows if u["sem_uso"]),
+            "bitbucket": {"membros": sum(1 for u in rows if u["bitbucket"]), "suspensos_na_org": sum(1 for u in rows if u["bb_pendente"]),
+                          "fora_da_org": sum(1 for u in rows if u["fora_da_org"])},
             "produtos": sorted(prods.values(), key=lambda x: -x["ativos"])}
 
 @app.get("/atlassian/status")
@@ -2237,7 +2244,7 @@ def atlassian_users():
         rows = _atl_rows(conn)
     finally:
         conn.close()
-    rows.sort(key=lambda u: (not u["ativo"], not u["sem_uso"], (u["name"] or "").lower()))
+    rows.sort(key=lambda u: (not u["bb_pendente"], not u["ativo"], not u["sem_uso"], (u["name"] or "").lower()))
     return rows
 
 # ─── Google: contas JÁ suspensas que ainda seguram licença Enterprise ───────

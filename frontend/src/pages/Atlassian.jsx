@@ -38,9 +38,11 @@ export default function Atlassian() {
 
   const dias = st?.sem_uso_dias ?? 90;
   const lista = useMemo(() => (users || []).filter(u => {
-    if (situacao === 'ativos' && !(u.ativo && u.products.length)) return false;
+    if (situacao === 'ativos' && !((u.ativo && u.products.length) || u.bitbucket)) return false;
     if (situacao === 'sem_uso' && !u.sem_uso) return false;
     if (situacao === 'suspensos' && u.ativo) return false;
+    if (situacao === 'bb_pendente' && !u.bb_pendente) return false;
+    if (situacao === 'fora_da_org' && !u.fora_da_org) return false;
     if (produto && !u.products.some(p => p.key === produto)) return false;
     const q = busca.trim().toLowerCase();
     return !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').includes(q);
@@ -85,6 +87,14 @@ export default function Atlassian() {
               <div style={{ fontSize: 28, fontWeight: 700, color: st.sem_uso ? 'var(--priority)' : undefined }}>{st.sem_uso}</div>
               <div className="xs muted">ativas e pagas, mas sem usar nenhum produto</div>
             </div>
+            {st.bitbucket?.membros > 0 && (
+              <div className="card" style={{ padding: 16, borderTop: st.bitbucket.suspensos_na_org ? '3px solid var(--danger)' : undefined, cursor: 'pointer' }} onClick={() => setSituacao('bb_pendente')}
+                role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setSituacao('bb_pendente'); }}>
+                <div className="small muted">Bitbucket · {st.bitbucket.membros} membros</div>
+                <div style={{ fontSize: 28, fontWeight: 700, color: st.bitbucket.suspensos_na_org ? 'var(--danger)' : undefined }}>{st.bitbucket.suspensos_na_org}</div>
+                <div className="xs muted">suspensos na organização, mas ainda com acesso aos repositórios{st.bitbucket.fora_da_org ? ` · ${st.bitbucket.fora_da_org} contas fora da organização` : ''}</div>
+              </div>
+            )}
             <div className="card" style={{ padding: 16 }}>
               <div className="small muted">Suspensas</div>
               <div style={{ fontSize: 28, fontWeight: 700 }}>{st.suspensos}</div>
@@ -120,6 +130,8 @@ export default function Atlassian() {
                 <option value="ativos">Com acesso ativo</option>
                 <option value="sem_uso">Sem uso há {dias}+ dias</option>
                 <option value="suspensos">Suspensos</option>
+                <option value="bb_pendente">Suspensos na org, ainda no Bitbucket</option>
+                <option value="fora_da_org">Bitbucket: fora da organização</option>
                 <option value="todos">Todos</option>
               </select>
               <select className="input" value={produto} onChange={e => setProduto(e.target.value)} aria-label="Produto">
@@ -136,8 +148,10 @@ export default function Atlassian() {
                   {users && lista.length === 0 && <tr><td colSpan={4} className="small muted">Ninguém neste filtro.</td></tr>}
                   {lista.map(u => (
                     <tr key={u.account_id}>
-                      <td>{u.name || '—'}<div className="mono xs muted">{u.email}</div></td>
-                      <td>{!u.ativo ? <Badge>Suspenso</Badge> : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge> : <Badge tone="success">Ativo</Badge>}</td>
+                      <td>{u.name || '—'}<div className="mono xs muted">{u.email || 'e-mail não informado pelo Bitbucket'}</div></td>
+                      <td>{u.bb_pendente ? <Badge tone="danger">Suspenso, mas ainda no Bitbucket</Badge>
+                        : u.fora_da_org ? <Badge tone="info">Só Bitbucket (fora da org)</Badge>
+                        : !u.ativo ? <Badge>Suspenso</Badge> : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge> : <Badge tone="success">Ativo</Badge>}</td>
                       <td className="small">{u.products.length === 0 ? <span className="muted">nenhum produto</span> : u.products.map(p => (
                         <div key={p.key} className={cx(p.sem_uso && u.ativo && 'muted')}>{p.nome} <span className="xs muted">· {p.sem_data ? 'membro do workspace' : quando(p.dias)}</span></div>
                       ))}</td>

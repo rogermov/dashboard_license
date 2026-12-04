@@ -60,12 +60,13 @@ export default function Atlassian() {
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <h1 className="h1" style={{ margin: 0 }}>Atlassian</h1>
-          <p className="muted small" style={{ margin: '4px 0 0' }}>Jira, Confluence e Jira Service Management · licença sob demanda (cobra por usuário ativo)
+          <p className="muted small" style={{ margin: '4px 0 0' }}>Jira, Confluence, Jira Service Management e Bitbucket · licença sob demanda (cobra por usuário ativo)
             {st?.sincronizado_em && <> · sincronizado em {st.sincronizado_em.slice(8, 10)}/{st.sincronizado_em.slice(5, 7)} {st.sincronizado_em.slice(11, 16)}</>}</p>
         </div>
         <button type="button" className="btn btn--primary" onClick={sync} disabled={syncing}>{syncing ? <Spinner size={14} /> : <RefreshCw size={14} />}Sincronizar Atlassian</button>
       </div>
       {msg && <Notice tone="success">{msg}</Notice>}
+      {st && st.configurado && !st.bitbucket_configurado && <Notice>Bitbucket ainda não conectado: faltam BITBUCKET_WORKSPACE, BITBUCKET_EMAIL e BITBUCKET_API_TOKEN no .env do servidor.</Notice>}
       {st?.erro && <Notice tone="danger">Último sync falhou: {st.erro}</Notice>}
       {error && <Notice tone="danger">{error}</Notice>}
       {!st && !error && <Skeleton rows={4} height={60} />}
@@ -138,7 +139,7 @@ export default function Atlassian() {
                       <td>{u.name || '—'}<div className="mono xs muted">{u.email}</div></td>
                       <td>{!u.ativo ? <Badge>Suspenso</Badge> : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge> : <Badge tone="success">Ativo</Badge>}</td>
                       <td className="small">{u.products.length === 0 ? <span className="muted">nenhum produto</span> : u.products.map(p => (
-                        <div key={p.key} className={cx(p.sem_uso && u.ativo && 'muted')}>{p.nome} <span className="xs muted">· {quando(p.dias)}</span></div>
+                        <div key={p.key} className={cx(p.sem_uso && u.ativo && 'muted')}>{p.nome} <span className="xs muted">· {p.sem_data ? 'membro do workspace' : quando(p.dias)}</span></div>
                       ))}</td>
                       <td className="small mono">{fmtDia(u.last_active)}</td>
                     </tr>

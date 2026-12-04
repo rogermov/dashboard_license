@@ -2138,6 +2138,23 @@ def atlassian_sync():
                 ON CONFLICT(id) DO UPDATE SET error=excluded.error""", (str(e)[:500],))
             conn.commit()
             raise HTTPException(status_code=502, detail=f"Falha ao ler a Atlassian: {str(e)[:300]}")
+        bb_msg, bb_n = "", 0
+        if atl_api.bitbucket_configurado():
+            try:
+                membros = atl_api.get_bitbucket_members()
+                por_id = {u["account_id"]: u for u in users}
+                for m in membros:
+                    u = por_id.get(m["account_id"])
+                    if not u:   # membro do Bitbucket que não está na organização: sem e-mail conhecido
+                        u = {"account_id": m["account_id"] or m["uuid"], "email": "", "name": m["name"], "status": "active",
+                             "membership": "active", "account_type": "bitbucket", "added_to_org": "", "products": []}
+                        users.append(u); por_id[u["account_id"]] = u
+                    # A API do Bitbucket não informa o último uso (sem_data: não entra no "sem uso").
+                    u["products"].append({"key": "bitbucket", "nome": "Bitbucket", "last_active": None, "sem_data": True})
+                bb_n = len(membros)
+                bb_msg = f" Bitbucket: {bb_n} membros."
+            except Exception as e:
+                bb_msg = f" Bitbucket NÃO sincronizado: {str(e)[:200]}"
         conn.execute("DELETE FROM atlassian_users")
         for u in users:
             lasts = [p["last_active"] for p in u["products"] if p.get("last_active")]
@@ -2147,9 +2164,15 @@ def atlassian_sync():
                  json.dumps(u["products"]), max(lasts) if lasts else None))
         # Offboarding: quem tem acesso HOJE (ativo e com algum produto) entra como plataforma 'jira'.
         conn.execute("DELETE FROM platform_users WHERE platform='jira'")
+        if atl_api.bitbucket_configurado() and bb_n:
+            conn.execute("DELETE FROM platform_users WHERE platform='bitbucket'")
+            for u in users:
+                if u["email"] and any(p["key"] == "bitbucket" for p in u["products"]):
+                    conn.execute("""INSERT INTO platform_users (email, platform, display_name, extra_data) VALUES (?, 'bitbucket', ?, ?)
+                        ON CONFLICT(email, platform) DO NOTHING""", (u["email"], u["name"], json.dumps({"fonte": "bitbucket_api"})))
         n = 0
         for u in users:
-            if _atl_ativo(u) and u["products"] and u["email"]:
+            if _atl_ativo(u) and any(p["key"] != "bitbucket" for p in u["products"]) and u["email"]:
                 extra = json.dumps({"fonte": "atlassian_api", "produtos": [p["nome"] for p in u["products"]]})
                 conn.execute("""INSERT INTO platform_users (email, platform, display_name, extra_data) VALUES (?, 'jira', ?, ?)
                     ON CONFLICT(email, platform) DO UPDATE SET display_name=excluded.display_name, extra_data=excluded.extra_data,
@@ -2161,7 +2184,8 @@ def atlassian_sync():
     finally:
         conn.close()
     _safe_rebuild_offboarding()
-    return {"message": f"Atlassian sincronizado: {len(users)} pessoas na organização, {n} com acesso ativo.", "total": len(users), "ativos": n}
+    return {"message": f"Atlassian sincronizado: {len(users)} pessoas, {n} com acesso ativo ao Jira/Confluence.{bb_msg}",
+            "total": len(users), "ativos": n, "bitbucket": bb_n}
 
 def _atl_rows(conn) -> list:
     _atl_tables(conn)
@@ -2171,10 +2195,10 @@ def _atl_rows(conn) -> list:
         d["products"] = json.loads(d["products"] or "[]")
         for p in d["products"]:
             p["dias"] = _atl_dias(p.get("last_active"))
-            p["sem_uso"] = p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS
+            p["sem_uso"] = (not p.get("sem_data")) and (p["dias"] is None or p["dias"] >= ATL_SEM_USO_DIAS)
         d["ativo"] = _atl_ativo(d)
         d["dias"] = _atl_dias(d["last_active"])
-        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"])
+        d["sem_uso"] = d["ativo"] and bool(d["products"]) and all(p["sem_uso"] for p in d["products"])             and not any(p.get("sem_data") for p in d["products"])
         out.append(d)
     return out
 
@@ -2191,7 +2215,7 @@ def _atl_resumo(conn) -> dict:
             else:
                 x["suspensos"] += 1
     sync = conn.execute("SELECT synced_at, total, error FROM atlassian_sync WHERE id=1").fetchone()
-    return {"configurado": atl_api.configurado(), "sem_uso_dias": ATL_SEM_USO_DIAS,
+    return {"configurado": atl_api.configurado(), "bitbucket_configurado": atl_api.bitbucket_configurado(), "sem_uso_dias": ATL_SEM_USO_DIAS,
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
             "erro": sync["error"] if sync else None,
             "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and u["products"]),

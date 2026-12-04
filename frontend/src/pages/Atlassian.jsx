@@ -1,14 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Download, Search, Clock } from 'lucide-react';
+import { RefreshCw, Download, Search, Clock, PauseCircle, ExternalLink } from 'lucide-react';
 import { api } from '../hooks/api.js';
 import { exportCSV } from '../lib/csv.js';
 import { Badge, Notice, Skeleton, Spinner, cx } from '../components/ui.jsx';
 
-// Atlassian Cloud (Jira, Confluence, JSM...): quem tem acesso a cada produto e quando usou por
-// último. Licença sob demanda = cobra por usuário ativo; quem não usa há N dias é candidato a
-// suspender (usuário suspenso não é cobrado). Só leitura: nada é alterado na Atlassian por aqui.
+// Atlassian Cloud (Jira, Confluence, JSM) + Bitbucket: quem tem acesso a cada produto e quando usou
+// por último. Licença sob demanda = cobra por usuário ativo; quem não usa há N dias é candidato a
+// suspender. Suspender tira o acesso à organização (deixa de ser cobrado), não apaga a conta, e
+// pode ser desfeito em Desligamentos → Verificar → Histórico.
 const fmtDia = iso => (iso ? new Date(iso).toLocaleDateString('pt-BR') : 'nunca');
 const quando = d => (d === null || d === undefined ? 'nunca usou' : d === 0 ? 'hoje' : d === 1 ? 'ontem' : `há ${d} dias`);
+const MAX = 25;
 
 export default function Atlassian() {
   const [st, setSt] = useState(null);
@@ -19,6 +21,10 @@ export default function Atlassian() {
   const [busca, setBusca] = useState('');
   const [produto, setProduto] = useState('');
   const [situacao, setSituacao] = useState('ativos');
+  const [sel, setSel] = useState(() => new Set());
+  const [confirmar, setConfirmar] = useState(false);
+  const [suspendendo, setSuspendendo] = useState(false);
+  const [resultado, setResultado] = useState(null);
 
   const load = async () => {
     setError(null);
@@ -48,9 +54,31 @@ export default function Atlassian() {
     return !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').includes(q);
   }), [users, situacao, produto, busca]);
 
+  const selecionaveis = lista.filter(u => u.pode_suspender);
+  const escolhidos = (users || []).filter(u => sel.has(u.account_id));
+  const toggle = id => setSel(prev => {
+    const n = new Set(prev);
+    if (n.has(id)) n.delete(id); else if (n.size < MAX) n.add(id);
+    return n;
+  });
+  const todosMarcados = selecionaveis.length > 0 && selecionaveis.slice(0, MAX).every(u => sel.has(u.account_id));
+  const marcarTodos = () => setSel(todosMarcados ? new Set() : new Set(selecionaveis.slice(0, MAX).map(u => u.account_id)));
+
+  const suspender = async () => {
+    setSuspendendo(true); setResultado(null);
+    try {
+      const r = await api.post('/atlassian/suspender', { mode: 'aplicar', account_ids: [...sel] });
+      setResultado(r); setSel(new Set()); setConfirmar(false);
+      if (!r.simulated) await load();
+    } catch (e) { setError(e.message || 'Falha ao suspender.'); }
+    finally { setSuspendendo(false); }
+  };
+
   const exportar = () => exportCSV(lista.map(u => ({
-    Nome: u.name, Email: u.email, Situacao: u.ativo ? (u.sem_uso ? `Ativo, sem uso ha ${dias}+ dias` : 'Ativo') : 'Suspenso',
-    Produtos: u.products.map(p => `${p.nome} (${fmtDia(p.last_active)})`).join('; '), 'Ultimo uso': fmtDia(u.last_active),
+    Nome: u.name, Email: u.email,
+    Situacao: u.bb_pendente ? 'Suspenso, mas ainda no Bitbucket' : u.fora_da_org ? 'So Bitbucket (fora da org)'
+      : u.ativo ? (u.sem_uso ? `Ativo, sem uso ha ${dias}+ dias` : 'Ativo') : 'Suspenso',
+    Produtos: u.products.map(p => `${p.nome} (${p.sem_data ? 'membro do workspace' : fmtDia(p.last_active)})`).join('; '), 'Ultimo uso': fmtDia(u.last_active),
   })), 'atlassian-usuarios.csv');
 
   if (st && !st.configurado) {
@@ -71,6 +99,16 @@ export default function Atlassian() {
       {st && st.configurado && !st.bitbucket_configurado && <Notice>Bitbucket ainda não conectado: faltam BITBUCKET_WORKSPACE, BITBUCKET_EMAIL e BITBUCKET_API_TOKEN no .env do servidor.</Notice>}
       {st?.erro && <Notice tone="danger">Último sync falhou: {st.erro}</Notice>}
       {error && <Notice tone="danger">{error}</Notice>}
+      {resultado && (
+        <Notice tone={resultado.errors ? 'warning' : resultado.simulated ? 'info' : 'success'}>
+          {resultado.simulated
+            ? <>Simulação: nada foi alterado (o modo real está desligado em Desligamentos). Ficou registrado no Histórico.</>
+            : <>{resultado.ok} acesso(s) suspenso(s) na Atlassian{resultado.errors ? `, ${resultado.errors} com erro` : ''}. Para desfazer: Desligamentos → Verificar → Histórico.</>}
+          {resultado.results.filter(r => r.status === 'erro' || r.status === 'bloqueado').map(r => (
+            <div key={r.account_id} className="xs">{r.name || r.email}: {r.detail}</div>
+          ))}
+        </Notice>
+      )}
       {!st && !error && <Skeleton rows={4} height={60} />}
 
       {st && (
@@ -88,11 +126,12 @@ export default function Atlassian() {
               <div className="xs muted">ativas e pagas, mas sem usar nenhum produto</div>
             </div>
             {st.bitbucket?.membros > 0 && (
-              <div className="card" style={{ padding: 16, borderTop: st.bitbucket.suspensos_na_org ? '3px solid var(--danger)' : undefined, cursor: 'pointer' }} onClick={() => setSituacao('bb_pendente')}
-                role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setSituacao('bb_pendente'); }}>
+              <div className="card" style={{ padding: 16, borderTop: st.bitbucket.suspensos_na_org ? '3px solid var(--danger)' : undefined, cursor: 'pointer' }}
+                onClick={() => setSituacao('bb_pendente')} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setSituacao('bb_pendente'); }}>
                 <div className="small muted">Bitbucket · {st.bitbucket.membros} membros</div>
                 <div style={{ fontSize: 28, fontWeight: 700, color: st.bitbucket.suspensos_na_org ? 'var(--danger)' : undefined }}>{st.bitbucket.suspensos_na_org}</div>
-                <div className="xs muted">suspensos na organização, mas ainda com acesso aos repositórios{st.bitbucket.fora_da_org ? ` · ${st.bitbucket.fora_da_org} contas fora da organização` : ''}</div>
+                <div className="xs muted">suspensos na organização, mas ainda com acesso aos repositórios
+                  {st.bitbucket.fora_da_org ? ` · ${st.bitbucket.fora_da_org} contas fora da organização` : ''}</div>
               </div>
             )}
             <div className="card" style={{ padding: 16 }}>
@@ -140,18 +179,63 @@ export default function Atlassian() {
               </select>
               <button type="button" className="btn btn--ghost btn--sm" onClick={exportar} disabled={!lista.length}><Download size={14} />CSV</button>
             </div>
+
+            {situacao === 'bb_pendente' && st.bitbucket_workspace && lista.length > 0 && (
+              <div className="row" style={{ padding: 12, gap: 12, flexWrap: 'wrap', justifyContent: 'space-between', background: 'var(--surface-2)', borderBottom: '1px solid var(--line-soft)' }}>
+                <span className="small" style={{ flex: 1, minWidth: 260 }}>
+                  Saíram da organização, mas ainda acessam os repositórios. A API do Bitbucket não permite remover membros:
+                  remova no Bitbucket (Gerenciamento de usuários → <em>Remover do workspace</em>). O próximo sync confirma e tira daqui.
+                </span>
+                <a className="btn btn--danger btn--sm" href={`https://bitbucket.org/${encodeURIComponent(st.bitbucket_workspace)}/workspace/settings/user-directory`}
+                  target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Abrir Bitbucket para remover</a>
+              </div>
+            )}
+
+            {sel.size > 0 && (
+              <div className="row" style={{ padding: 12, gap: 8, flexWrap: 'wrap', background: 'var(--surface-2)', borderBottom: '1px solid var(--line-soft)' }}>
+                {!confirmar ? (
+                  <>
+                    <span className="small"><strong>{sel.size}</strong> selecionada(s){sel.size >= MAX ? ` (máximo ${MAX} por vez)` : ''}</span>
+                    <button type="button" className="btn btn--danger btn--sm" onClick={() => setConfirmar(true)}><PauseCircle size={14} />Suspender acesso</button>
+                    <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSel(new Set())}>Limpar</button>
+                  </>
+                ) : (
+                  <>
+                    <span className="small">
+                      Suspender o acesso de <strong>{escolhidos.length}</strong> pessoa(s) a todos os produtos Atlassian?
+                      Deixam de ser cobradas; a conta e o histórico ficam. {!st.acoes_ligadas && <em>(modo real desligado: vai só simular)</em>}
+                    </span>
+                    <button type="button" className="btn btn--danger btn--sm" onClick={suspender} disabled={suspendendo}>
+                      {suspendendo ? <Spinner size={14} /> : <PauseCircle size={14} />}Confirmar
+                    </button>
+                    <button type="button" className="btn btn--ghost btn--sm" onClick={() => setConfirmar(false)} disabled={suspendendo}>Cancelar</button>
+                  </>
+                )}
+              </div>
+            )}
+
             <div style={{ overflowX: 'auto' }}>
               <table className="table">
-                <thead><tr><th>Pessoa</th><th>Situação</th><th>Produtos (último uso)</th><th>Último uso</th></tr></thead>
+                <thead><tr>
+                  <th style={{ width: 32 }}>
+                    <input type="checkbox" aria-label="Selecionar todos que podem ser suspensos" checked={todosMarcados} onChange={marcarTodos} disabled={!selecionaveis.length} />
+                  </th>
+                  <th>Pessoa</th><th>Situação</th><th>Produtos (último uso)</th><th>Último uso</th>
+                </tr></thead>
                 <tbody>
-                  {!users && <tr><td colSpan={4}><Skeleton rows={5} height={36} /></td></tr>}
-                  {users && lista.length === 0 && <tr><td colSpan={4} className="small muted">Ninguém neste filtro.</td></tr>}
+                  {!users && <tr><td colSpan={5}><Skeleton rows={5} height={36} /></td></tr>}
+                  {users && lista.length === 0 && <tr><td colSpan={5} className="small muted">Ninguém neste filtro.</td></tr>}
                   {lista.map(u => (
                     <tr key={u.account_id}>
+                      <td>{u.pode_suspender && (
+                        <input type="checkbox" aria-label={`Selecionar ${u.name || u.email}`} checked={sel.has(u.account_id)} onChange={() => toggle(u.account_id)} />
+                      )}</td>
                       <td>{u.name || '—'}<div className="mono xs muted">{u.email || 'e-mail não informado pelo Bitbucket'}</div></td>
                       <td>{u.bb_pendente ? <Badge tone="danger">Suspenso, mas ainda no Bitbucket</Badge>
                         : u.fora_da_org ? <Badge tone="info">Só Bitbucket (fora da org)</Badge>
-                        : !u.ativo ? <Badge>Suspenso</Badge> : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge> : <Badge tone="success">Ativo</Badge>}</td>
+                        : !u.ativo ? <Badge>Suspenso</Badge>
+                        : u.sem_uso ? <Badge tone="warning"><Clock size={12} />Sem uso {dias}+ dias</Badge>
+                        : <Badge tone="success">Ativo</Badge>}</td>
                       <td className="small">{u.products.length === 0 ? <span className="muted">nenhum produto</span> : u.products.map(p => (
                         <div key={p.key} className={cx(p.sem_uso && u.ativo && 'muted')}>{p.nome} <span className="xs muted">· {p.sem_data ? 'membro do workspace' : quando(p.dias)}</span></div>
                       ))}</td>

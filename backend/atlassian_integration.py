@@ -1,8 +1,12 @@
 """Atlassian Cloud (Jira, Confluence, Jira Service Management...) — leitura via Admin API da organização.
 
-Chave: admin.atlassian.com → Configurações da organização → Chaves de API, COM escopos
-(read:accounts:admin, read:directories:admin, read:groups:admin): só lê, não altera nada.
+Chave: admin.atlassian.com → Configurações da organização → Chaves de API, SEM escopos
+("acesso a tudo"). Precisa ser sem escopo porque a Atlassian ainda não libera suspender/restaurar
+para chaves com escopo (jira.atlassian.com/browse/ID-9217). O painel só lê e suspende/restaura acesso.
 .env: ATLASSIAN_ORG_ID e ATLASSIAN_API_KEY (a chave vale no máximo 1 ano: renovar antes de vencer).
+
+Suspender = tirar o acesso da pessoa a todos os produtos da organização (deixa de ser cobrada).
+Não apaga a conta nem o histórico; restaurar devolve o acesso que ela tinha.
 
 Fonte: POST /admin/v2/orgs/{org}/directories/{dir}/users/search com expand=productAccess, que traz
 cada pessoa da organização, o status dela (ativa/suspensa) e, por produto, a data do último uso.
@@ -50,7 +54,7 @@ def _check(r, what):
     if r.status_code == 401:
         raise Exception("Atlassian recusou a chave (401): ela venceu ou foi revogada? Gere outra em admin.atlassian.com → Chaves de API.")
     if r.status_code == 403:
-        raise Exception(f"Atlassian negou {what} (403): a chave precisa dos escopos read:accounts:admin e read:directories:admin.")
+        raise Exception(f"Atlassian negou {what} (403): use uma chave SEM escopo (admin.atlassian.com → Chaves de API).")
     r.raise_for_status()
 
 
@@ -83,6 +87,7 @@ def get_users(cfg=None) -> list:
                 vistos.add(aid)
                 out.append({
                     "account_id": aid,
+                    "directory_id": d["directoryId"],
                     "email": (u.get("email") or "").strip().lower(),
                     "name": u.get("name") or u.get("nickname") or "",
                     "status": u.get("status") or "",                 # active | suspended | deactivated
@@ -139,3 +144,19 @@ def get_bitbucket_members(cfg=None) -> list:
                         "name": u.get("display_name") or u.get("nickname") or "", "nickname": u.get("nickname") or ""})
         url, pages = j.get("next"), pages + 1
     return out
+
+
+def _acesso(acao, directory_id, account_id, cfg=None):
+    cfg = cfg or get_config()
+    r = requests.post(f"{API}/v2/orgs/{cfg['org_id']}/directories/{directory_id}/users/{account_id}/{acao}",
+                      headers=_headers(cfg["api_key"]), timeout=TIMEOUT)
+    _check(r, "suspender" if acao == "suspend" else "restaurar")
+
+
+def suspender(directory_id, account_id, cfg=None):
+    """Tira o acesso à organização (todos os produtos). Repetir em quem já está suspenso não muda nada."""
+    _acesso("suspend", directory_id, account_id, cfg)
+
+
+def restaurar(directory_id, account_id, cfg=None):
+    _acesso("restore", directory_id, account_id, cfg)

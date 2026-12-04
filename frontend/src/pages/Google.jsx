@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, Search, Download, Loader, ChevronLeft, ChevronRight } from 'lucide-react';
+import { RefreshCw, Search, Download, Loader, ChevronLeft, ChevronRight, ArrowDownCircle } from 'lucide-react';
 import { api } from '../hooks/api.js';
 import { exportCSV } from '../lib/csv.js';
 import Toast from '../components/Toast.jsx';
 import { useToast } from '../hooks/useToast.js';
 import ErrorBanner from '../components/ErrorBanner.jsx';
+import GoogleLicencaModal from '../components/GoogleLicencaModal.jsx';
 
 const SM = {
   active: { label: 'Ativo', color: 'var(--green)', bg: 'var(--green-bg)' },
@@ -16,6 +17,7 @@ export default function Google() {
   const [syncing, setSyncing] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [licModal, setLicModal] = useState(false);
   const { toast, showToast } = useToast();
 
   // Filtros e Paginação
@@ -78,11 +80,17 @@ export default function Google() {
           <h1 style={{ fontWeight: 700, fontSize: '1.5rem', color: 'var(--text)' }}>Google Workspace</h1>
           <p style={{ color: 'var(--text2)', fontSize: '0.85rem', marginTop: 3 }}>Diretório de usuários e unidades organizacionais</p>
         </div>
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <button type="button" className="btn btn--priority" onClick={() => setLicModal(true)} title="Contas suspensas que ainda ocupam licença Enterprise vão para Frontline Starter">
+          <ArrowDownCircle size={14} /> Liberar licenças
+        </button>
         <button onClick={sync} disabled={syncing} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.5rem 1rem', background: 'var(--accent)', border: 'none', borderRadius: 'var(--radius)', color: '#fff', fontWeight: 600, fontSize: '0.82rem', cursor: syncing ? 'default' : 'pointer', opacity: syncing ? 0.7 : 1 }}>
           {syncing ? <Loader size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <RefreshCw size={14} />} 
           Sincronizar Google
         </button>
+        </div>
       </div>
+      {licModal && <GoogleLicencaModal onClose={() => setLicModal(false)} onDone={() => { setLicModal(false); loadUsers(); }} />}
 
       {!usersLoading && users.length > 0 && (
         <div style={{ display: 'flex', gap: '1rem', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '0.75rem 1.25rem', marginBottom: '1.25rem', boxShadow: 'var(--shadow-sm)', flexWrap: 'wrap', alignItems: 'center' }}>

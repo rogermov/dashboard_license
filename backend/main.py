@@ -1627,17 +1627,102 @@ def _log_action(conn, m, action, status, detail, actor, extra=None):
         (m["matricula"], m["person_name"], m["platform"], m["account_email"], action, status, detail,
          json.dumps(extra) if extra else None, actor))
 
-def _google_post(action, email):
+def _google_post(action, email, **extra):
     url, token = os.getenv("GOOGLE_APPS_SCRIPT_URL"), os.getenv("GOOGLE_APPS_SCRIPT_TOKEN")
     if not url or not token:
         raise Exception("GOOGLE_APPS_SCRIPT_TOKEN não configurado (veja google_apps_script.gs, passo 4).")
-    resp = requests.post(url, json={"token": token, "action": action, "email": email}, timeout=60)
+    resp = requests.post(url, json={"token": token, "action": action, "email": email, **extra}, timeout=60)
     try:
         data = resp.json()
     except ValueError:
         raise Exception(f"Apps Script respondeu algo inesperado ({resp.status_code}). Publicou a versão nova?")
     if not data.get("success"):
-        raise Exception(f"Google: {data.get('error')}")
+        err = str(data.get("error"))
+        if action == "set_license" and "requisição inválida" in err:
+            err = "o Apps Script publicado ainda não troca licença: cole a versão nova, rode autorizar() e publique (passo 7)"
+        raise Exception(f"Google: {err}")
+    return data
+
+# ─── Google: licença de conta desligada vai para Frontline Starter ──────────
+# Libera as vagas de Enterprise (que acabam) sem deixar a conta sem licença (dados preservados).
+# É uma troca direta no Google (update de SKU); o Histórico guarda a licença original para o desfazer.
+GOOGLE_LICENCA_DESLIGADO = os.getenv("GOOGLE_LICENCA_DESLIGADO", "Google Workspace Frontline Starter").strip()
+
+def _google_trocar_ao_desligar() -> bool:
+    return os.getenv("GOOGLE_TROCAR_LICENCA_AO_DESLIGAR", "true").strip().lower() == "true"
+
+def _gnome(nome) -> str:
+    """'Google Workspace Enterprise Starter' -> 'Enterprise Starter' (texto do Histórico)."""
+    n = str(nome or "")
+    return n[len("Google Workspace "):] if n.lower().startswith("google workspace ") else n
+
+def _google_skus(conn) -> dict:
+    """nome (minúsculo) -> {sku_id, nome, atribuidas, total}. Vazio se o sync de licenças nunca rodou."""
+    tot = _google_contratadas()
+    try:
+        rows = conn.execute("SELECT sku_id, nome, atribuidas FROM google_licenses").fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    return {(r["nome"] or "").strip().lower(): {"sku_id": r["sku_id"], "nome": r["nome"], "atribuidas": r["atribuidas"] or 0,
+                                                "total": tot.get((r["nome"] or "").strip().lower())} for r in rows}
+
+def _google_vagas(info) -> Optional[int]:
+    return None if not info or info.get("total") is None else info["total"] - info["atribuidas"]
+
+def _google_plano_licenca(conn, email, de_nome=None, para_nome=None) -> dict:
+    """O que fazer com a licença da conta. Padrão: a licença atual -> GOOGLE_LICENCA_DESLIGADO.
+    Devolve {acao: trocar|nada|erro, motivo, de, sku_de, para, sku_para}. Não altera nada."""
+    skus = _google_skus(conn)
+    alvo = (para_nome or GOOGLE_LICENCA_DESLIGADO).strip().lower()
+    dest = skus.get(alvo)
+    if not dest:
+        return {"acao": "erro", "motivo": f"Tipo de licença '{_gnome(para_nome or GOOGLE_LICENCA_DESLIGADO)}' não encontrado: sincronize o Google"}
+    try:
+        r = conn.execute("SELECT licenca FROM google_users WHERE LOWER(email)=?", (email.lower(),)).fetchone()
+    except sqlite3.OperationalError:
+        r = None
+    atuais = [x.strip() for x in ((r["licenca"] if r else "") or "").split(";") if x.strip()]
+    if de_nome:                                        # desfazer: sai exatamente da licença que o painel deu
+        if de_nome.strip().lower() not in [a.lower() for a in atuais]:
+            return {"acao": "erro", "motivo": f"A conta não está mais em {_gnome(de_nome)} (alguém mudou a licença?)"}
+        outras = [de_nome]
+    else:
+        if not atuais:
+            return {"acao": "nada", "motivo": "Sem licença"}
+        outras = [a for a in atuais if a.lower() != alvo]
+        if not outras:
+            return {"acao": "nada", "motivo": f"Já está em {_gnome(dest['nome'])}"}
+        if len(atuais) > 1:
+            return {"acao": "erro", "motivo": f"Tem mais de uma licença ({', '.join(_gnome(a) for a in atuais)}): ajuste no Admin Console"}
+    orig = skus.get(outras[0].strip().lower())
+    if not orig:
+        return {"acao": "erro", "motivo": f"Tipo de licença '{_gnome(outras[0])}' não encontrado: sincronize o Google"}
+    vagas = _google_vagas(dest)
+    if vagas is not None and vagas <= 0:
+        return {"acao": "erro", "motivo": f"Sem vaga de {_gnome(dest['nome'])} (atualize google_licencas.json se o contrato mudou)"}
+    return {"acao": "trocar", "motivo": f"{_gnome(orig['nome'])} → {_gnome(dest['nome'])}",
+            "de": orig["nome"], "sku_de": orig["sku_id"], "para": dest["nome"], "sku_para": dest["sku_id"]}
+
+def _google_trocar_licenca(conn, email, p) -> dict:
+    """Executa o plano no Google e reflete na base (sem esperar o próximo sync). Levanta exceção se falhar."""
+    _google_post("set_license", email, from_sku=p["sku_de"], to_sku=p["sku_para"])
+    conn.execute("UPDATE google_users SET licenca=? WHERE LOWER(email)=?", (p["para"], email.lower()))
+    conn.execute("UPDATE google_licenses SET atribuidas=atribuidas-1 WHERE sku_id=?", (p["sku_de"],))
+    conn.execute("UPDATE google_licenses SET atribuidas=atribuidas+1 WHERE sku_id=?", (p["sku_para"],))
+    return {"licenca_de": p["de"], "sku_de": p["sku_de"], "licenca_para": p["para"], "sku_para": p["sku_para"]}
+
+def _google_desfazer_licenca(conn, email, extra) -> str:
+    """Devolve a licença original gravada no Histórico. Texto para o detalhe (nunca levanta)."""
+    if not (extra or {}).get("licenca_de"):
+        return ""
+    p = _google_plano_licenca(conn, email, de_nome=extra["licenca_para"], para_nome=extra["licenca_de"])
+    if p["acao"] != "trocar":
+        return f"; licença {_gnome(extra['licenca_de'])} NÃO devolvida: {p['motivo']}"
+    try:
+        _google_trocar_licenca(conn, email, p)
+        return f"; licença {_gnome(extra['licenca_de'])} devolvida"
+    except Exception as e:
+        return f"; licença {_gnome(extra['licenca_de'])} NÃO devolvida: {str(e)[:200]}"
 
 def _docusign_targets(conn, email):
     """Todas as contas DocuSign ativas com esse e-mail (a pessoa pode estar em mais de uma)."""
@@ -1675,7 +1760,19 @@ def _deactivate(conn, m, remove_licenses):
         _google_post("suspend", email)
         conn.execute("UPDATE google_users SET status='suspended' WHERE LOWER(email)=?", (email,))
         conn.execute("DELETE FROM platform_users WHERE platform='google' AND LOWER(email)=?", (email,))
-        return "Conta suspensa no Google Workspace", None
+        det, extra = "Conta suspensa no Google Workspace", None
+        if _google_trocar_ao_desligar():
+            # A suspensão já valeu: uma falha na troca de licença só vira aviso no detalhe.
+            p = _google_plano_licenca(conn, email)
+            if p["acao"] == "trocar":
+                try:
+                    extra = _google_trocar_licenca(conn, email, p)
+                    det += f"; licença {p['motivo']}"
+                except Exception as e:
+                    det += f"; licença NÃO trocada: {str(e)[:200]}"
+            elif p["acao"] == "erro":
+                det += f"; licença não trocada: {p['motivo']}"
+        return det, extra
     if m["platform"] == "docusign":
         targets = _docusign_targets(conn, email)
         if not targets:
@@ -1796,7 +1893,7 @@ def offboarding_actions(search: str = "", limit: int = 500):
         conn.close()
     for r in rows:
         r["can_reactivate"] = (r["status"] == "ok" and r["id"] not in undone and (
-            (r["action"] == "desativar" and r["platform"] in ("365", "google")) or r["action"] == "downgrade"))
+            (r["action"] == "desativar" and r["platform"] in ("365", "google")) or r["action"] in ("downgrade", "licenca")))
     return rows
 
 class ReactivateRequest(BaseModel):
@@ -1804,14 +1901,14 @@ class ReactivateRequest(BaseModel):
 
 @app.post("/offboarding/reactivate")
 def offboarding_reactivate(req: ReactivateRequest, request: Request):
-    """Desfaz uma desativação (365: desbloqueia e devolve licenças; Google: tira a suspensão).
+    """Desfaz uma desativação (365: desbloqueia e devolve licenças; Google: tira a suspensão e devolve a licença).
     Grava 'Não é a pessoa' para o match, senão ele voltaria para a lista de remoção."""
     if not _actions_enabled():
         raise HTTPException(status_code=400, detail="Ações desligadas no servidor (OFFBOARDING_ACTIONS_ENABLED).")
     actor = _actor(request)
     conn = get_db()
     try:
-        a = conn.execute("SELECT * FROM offboarding_actions WHERE id=? AND action IN ('desativar','downgrade') AND status='ok'",
+        a = conn.execute("SELECT * FROM offboarding_actions WHERE id=? AND action IN ('desativar','downgrade','licenca') AND status='ok'",
                          (req.action_id,)).fetchone()
         if not a or (a["action"] == "desativar" and a["platform"] not in ("365", "google")):
             raise HTTPException(status_code=400, detail="Essa ação não pode ser desfeita por aqui.")
@@ -1833,6 +1930,13 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
                 conn.execute("UPDATE docusign_license_import SET license_type=? WHERE account_id=? AND LOWER(email)=?",
                              (ex.get("old_license", "Professional"), ex["account_id"], email))
                 det = f"Licença {ex.get('old_license', 'Professional')} e perfil {ex.get('old_profile_name')} restaurados"
+            elif a["action"] == "licenca":
+                ex = json.loads(a["extra"] or "{}")
+                p = _google_plano_licenca(conn, email, de_nome=ex.get("licenca_para"), para_nome=ex.get("licenca_de"))
+                if p["acao"] != "trocar":
+                    raise Exception(p["motivo"])
+                _google_trocar_licenca(conn, email, p)
+                det = f"Licença {_gnome(ex.get('licenca_de'))} devolvida"
             elif a["platform"] == "365":
                 cfg = get_graph_config()
                 token = get_graph_token(cfg["tenant_id"], cfg["client_id"], cfg["client_secret"])
@@ -1845,7 +1949,7 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
             else:
                 _google_post("unsuspend", email)
                 conn.execute("UPDATE google_users SET status='active' WHERE LOWER(email)=?", (email,))
-                det = "Suspensão removida no Google"
+                det = "Suspensão removida no Google" + _google_desfazer_licenca(conn, email, json.loads(a["extra"] or "{}"))
         except Exception as e:
             conn.execute("""INSERT INTO offboarding_actions (matricula, person_name, platform, account_email, action,
                 status, detail, extra, actor) VALUES (?,?,?,?,?,?,?,?,?)""",
@@ -1855,7 +1959,7 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
         conn.execute("""INSERT INTO offboarding_actions (matricula, person_name, platform, account_email, action,
             status, detail, extra, actor) VALUES (?,?,?,?,?,?,?,?,?)""",
             (m["matricula"], m["person_name"], m["platform"], email, "reativar", "ok", det, str(a["id"]), actor))
-        if a["action"] == "desativar":   # downgrade de licença não tem match de offboarding
+        if a["action"] == "desativar":   # downgrade/troca de licença não tem match de offboarding
             conn.execute("""INSERT INTO offboarding_decisions (matricula, platform, account_email, decision) VALUES (?,?,?,'rejeitar')
                 ON CONFLICT(matricula, platform, account_email) DO UPDATE SET decision='rejeitar', decided_at=CURRENT_TIMESTAMP""",
                 (m["matricula"], m["platform"], email))
@@ -1946,6 +2050,103 @@ if ($Executar) {{ Stop-Transcript | Out-Null; Write-Host "`nConcluído. Log salv
 """
     return Response(("\ufeff" + script.replace("\n", "\r\n")).encode("utf-8"), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="desativar-ad-local.ps1"'})
+
+# ─── Google: contas JÁ suspensas que ainda seguram licença Enterprise ───────
+# Ajuste único (e de vez em quando): mesma troca do desligamento, para quem foi suspenso
+# antes dela existir ou direto no Admin Console. Proteções: OFFBOARDING_PROTECTED_EMAILS e
+# a conta precisa CONTINUAR suspensa no momento de aplicar.
+GOOGLE_LIC_MAX_BATCH = 100
+
+def _google_suspensas_com_licenca(conn) -> list:
+    try:
+        rows = conn.execute("SELECT email, name, org_unit, licenca FROM google_users WHERE status='suspended' "
+                            "AND licenca IS NOT NULL AND licenca<>'' ORDER BY name").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [dict(r) for r in rows]
+
+@app.get("/google/licencas-suspensas")
+def google_licencas_suspensas():
+    """Lista do ajuste, já com o que acontece em cada conta. Não altera nada."""
+    conn = get_db()
+    try:
+        protected = _protected_emails()
+        rows, ja = [], 0
+        for u in _google_suspensas_com_licenca(conn):
+            em = (u["email"] or "").lower()
+            p = _google_plano_licenca(conn, em)
+            if p["acao"] == "nada":
+                ja += 1
+                continue
+            status = "protegido" if em in protected else ("elegivel" if p["acao"] == "trocar" else "erro")
+            rows.append({"email": em, "name": u["name"], "org_unit": u["org_unit"],
+                         "licenca": "; ".join(_gnome(x) for x in (u["licenca"] or "").split(";") if x),
+                         "status": status, "detalhe": "Conta protegida (OFFBOARDING_PROTECTED_EMAILS)" if status == "protegido" else p["motivo"]})
+        rows.sort(key=lambda x: (x["status"] != "elegivel", x["licenca"], x["name"] or ""))
+        dest = _google_skus(conn).get(GOOGLE_LICENCA_DESLIGADO.lower())
+        por_tipo = {}
+        for r in rows:
+            if r["status"] == "elegivel":
+                por_tipo[r["licenca"]] = por_tipo.get(r["licenca"], 0) + 1
+        return {"destino": _gnome(GOOGLE_LICENCA_DESLIGADO), "vagas_destino": _google_vagas(dest), "rows": rows,
+                "resumo": {"elegiveis": sum(r["status"] == "elegivel" for r in rows), "ja_no_destino": ja, "por_tipo": por_tipo,
+                           "protegidos": sum(r["status"] == "protegido" for r in rows), "erros": sum(r["status"] == "erro" for r in rows)},
+                "max_batch": GOOGLE_LIC_MAX_BATCH}
+    finally:
+        conn.close()
+
+class GoogleLicencaRequest(BaseModel):
+    mode: str = "simular"            # simular | aplicar
+    emails: list[str] = []
+
+@app.post("/google/licencas-suspensas/aplicar")
+def google_licencas_suspensas_aplicar(req: GoogleLicencaRequest, request: Request):
+    if req.mode not in ("simular", "aplicar"):
+        raise HTTPException(status_code=400, detail="Modo inválido.")
+    if not req.emails:
+        raise HTTPException(status_code=400, detail="Escolha pelo menos uma conta.")
+    if len(req.emails) > GOOGLE_LIC_MAX_BATCH:
+        raise HTTPException(status_code=400, detail=f"Máximo de {GOOGLE_LIC_MAX_BATCH} contas por vez.")
+    real = req.mode == "aplicar" and _actions_enabled()
+    actor, protected = _actor(request), _protected_emails()
+    conn = get_db()
+    try:
+        atuais = {(u["email"] or "").lower(): u for u in _google_suspensas_com_licenca(conn)}
+        results = []
+
+        def log(em, name, status, detail, extra=None):
+            results.append({"email": em, "name": name, "status": status, "detail": detail})
+            conn.execute("""INSERT INTO offboarding_actions (matricula, person_name, platform, account_email, action,
+                status, detail, extra, actor) VALUES ('',?,?,?,?,?,?,?,?)""",
+                (name, "google", em, "licenca", status, detail, json.dumps(extra) if extra else None, actor))
+
+        for em in dict.fromkeys(e.lower().strip() for e in req.emails):
+            u = atuais.get(em)
+            if not u:
+                results.append({"email": em, "name": "", "status": "ignorado", "detail": "Não está mais suspensa com licença"})
+                continue
+            if em in protected:
+                log(em, u["name"], "bloqueado", "Conta protegida (OFFBOARDING_PROTECTED_EMAILS)")
+                continue
+            p = _google_plano_licenca(conn, em)
+            if p["acao"] != "trocar":
+                results.append({"email": em, "name": u["name"], "status": "erro" if p["acao"] == "erro" else "ignorado", "detail": p["motivo"]})
+                continue
+            if not real:
+                log(em, u["name"], "simulado", f"Simulação: licença {p['motivo']}" + ("" if _actions_enabled() else " (ações desligadas no servidor)"))
+                continue
+            try:
+                extra = _google_trocar_licenca(conn, em, p)
+                log(em, u["name"], "ok", f"Conta suspensa: licença {p['motivo']}", extra)
+            except Exception as e:
+                log(em, u["name"], "erro", str(e)[:500])
+            conn.commit()      # cada conta é gravada na hora
+        conn.commit()
+    finally:
+        conn.close()
+    return {"mode": req.mode, "real": real, "results": results,
+            "ok": sum(r["status"] == "ok" for r in results), "errors": sum(r["status"] == "erro" for r in results),
+            "ignorados": sum(r["status"] == "ignorado" for r in results)}
 
 # ─── DocuSign: corrigir gaps de licença (Professional sem perfil de envio) ──
 # Mesma regra do script de downgrade mensal, aplicada só aos GAPS:

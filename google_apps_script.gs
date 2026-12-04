@@ -25,6 +25,10 @@
  *  6) LICENÇAS (quantas de cada tipo estão atribuídas): ative também o serviço avançado
  *     "Enterprise License Manager API" (Services (+) → identifier: AdminLicenseManager) e rode
  *     autorizar() de novo (o Google pede "ver as licenças"). O AccessGuard chama GET ?acao=licencas.
+ *  7) TROCAR LICENÇA (conta desativada vai para Frontline Starter; desfazer devolve a original):
+ *     usa o mesmo serviço AdminLicenseManager, mas com permissão de ALTERAR licenças. Depois de
+ *     colar esta versão, rode autorizar() de novo (o Google pede "gerenciar licenças") e publique
+ *     uma nova versão. O AccessGuard chama POST {action: "set_license", email, from_sku, to_sku}.
  *  Depois de colar uma versão nova: Deploy → Manage deployments → editar → Version: New version
  *  (assim a URL /exec continua a mesma).
  */
@@ -39,6 +43,16 @@ function autorizar() {
   if (false) AdminDirectory.Users.update({}, me); // nunca roda: só declara o uso do escopo de escrita
   var lic = AdminLicenseManager.LicenseAssignments.listForProduct('Google-Apps', dominio_(), { maxResults: 1 });
   Logger.log('Licenças: leitura OK (' + ((lic.items || []).length ? 'há atribuições' : 'nenhuma atribuição') + ').');
+  if (false) AdminLicenseManager.LicenseAssignments.update({}, 'Google-Apps', 'x', me); // só declara o escopo de alterar licenças
+}
+
+// Troca a licença de um usuário de um tipo (SKU) para outro, no mesmo produto (Google-Apps).
+// É uma troca direta (update): a conta nunca fica sem licença no meio do caminho.
+function trocarLicenca_(email, fromSku, toSku) {
+  if (!fromSku || !toSku) throw new Error('from_sku e to_sku são obrigatórios');
+  if (fromSku === toSku) return { email: email, sku_id: toSku, changed: false };
+  var a = AdminLicenseManager.LicenseAssignments.update({ skuId: toSku }, 'Google-Apps', fromSku, email);
+  return { email: email, sku_id: String(a.skuId || toSku), sku: String(a.skuName || ''), changed: true };
 }
 
 // Domínio principal da conta Google (a API de licenças pede o domínio, não "my_customer").
@@ -82,13 +96,19 @@ function json_(obj) {
 
 /**
  * POST {token, action: "suspend" | "unsuspend", email}
- * Só suspende (reversível) — nunca exclui conta.
+ * POST {token, action: "set_license", email, from_sku, to_sku}  (troca o tipo de licença)
+ * Só suspende (reversível) e troca licença — nunca exclui conta nem tira a licença.
  */
 function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var expected = PropertiesService.getScriptProperties().getProperty('ACCESSGUARD_TOKEN');
     if (!expected || body.token !== expected) return json_({ success: false, error: 'token inválido' });
+    if (body.action === 'set_license' && body.email) {
+      var t = trocarLicenca_(body.email, String(body.from_sku || ''), String(body.to_sku || ''));
+      t.success = true;
+      return json_(t);
+    }
     if (['suspend', 'unsuspend'].indexOf(body.action) < 0 || !body.email) {
       return json_({ success: false, error: 'requisição inválida' });
     }

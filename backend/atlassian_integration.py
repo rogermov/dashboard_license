@@ -98,3 +98,44 @@ def get_users(cfg=None) -> list:
             if not cursor or pages > 500:   # trava de segurança: 50 mil pessoas
                 break
     return out
+
+
+# ─── Bitbucket Cloud (workspace) ─────────────────────────────────────────────
+# O workspace do Bitbucket não aparece no productAccess da organização: lemos os membros
+# direto da API do Bitbucket com um API token COM escopos (id.atlassian.com → Segurança →
+# "Criar token de API com escopos" → app Bitbucket → read:workspace:bitbucket e
+# read:user:bitbucket). Autenticação: Basic com o e-mail da conta Atlassian + o token.
+# A API não devolve e-mail nem último uso: o e-mail vem cruzando o account_id com a organização.
+BB_API = "https://api.bitbucket.org/2.0"
+
+
+def bitbucket_config() -> dict:
+    return {"workspace": os.getenv("BITBUCKET_WORKSPACE", "").strip(), "email": os.getenv("BITBUCKET_EMAIL", "").strip(),
+            "token": os.getenv("BITBUCKET_API_TOKEN", "").strip()}
+
+
+def bitbucket_configurado() -> bool:
+    c = bitbucket_config()
+    return bool(c["workspace"] and c["email"] and c["token"])
+
+
+def get_bitbucket_members(cfg=None) -> list:
+    """[{account_id, uuid, name, nickname}] de todos os membros do workspace."""
+    cfg = cfg or bitbucket_config()
+    url, out, pages = f"{BB_API}/workspaces/{cfg['workspace']}/members?pagelen=100", [], 0
+    while url and pages < 200:
+        r = requests.get(url, auth=(cfg["email"], cfg["token"]), headers={"Accept": "application/json"}, timeout=TIMEOUT)
+        if r.status_code == 401:
+            raise Exception("Bitbucket recusou o token (401): confira BITBUCKET_EMAIL (e-mail da conta Atlassian) e se o token venceu.")
+        if r.status_code == 403:
+            raise Exception("Bitbucket negou a lista de membros (403): o token precisa do escopo read:workspace:bitbucket.")
+        if r.status_code == 404:
+            raise Exception(f"Workspace '{cfg['workspace']}' não encontrado no Bitbucket.")
+        r.raise_for_status()
+        j = r.json()
+        for m in j.get("values") or []:
+            u = m.get("user") or {}
+            out.append({"account_id": u.get("account_id"), "uuid": u.get("uuid"),
+                        "name": u.get("display_name") or u.get("nickname") or "", "nickname": u.get("nickname") or ""})
+        url, pages = j.get("next"), pages + 1
+    return out

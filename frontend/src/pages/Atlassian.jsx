@@ -18,11 +18,14 @@ const atlProds = u => u.products.filter(p => p.key !== 'bitbucket');
 const bbProd = u => u.products.find(p => p.key === 'bitbucket');
 const ultimo = prods => prods.map(p => p.last_active).filter(Boolean).sort().pop() || null;
 const usoBB = (p, dias) => (!p || p.sem_data ? 'não lido'
-  : p.dias === null || p.dias === undefined ? `nenhum em ${p.janela || dias}+ dias` : quando(p.dias));
+  : p.dias === null || p.dias === undefined ? `nenhuma em ${p.janela || dias}+ dias` : quando(p.dias));
+const TIPO = { commit: 'Commit', pr: 'Abriu PR', revisao: 'Revisou PR', aprovacao: 'Aprovou PR' };
+const resumoBB = c => (!c ? '' : [[c.commits, 'commit', 'commits'], [c.prs, 'PR aberto', 'PRs abertos'], [c.revisoes, 'revisão', 'revisões'], [c.aprovacoes, 'aprovação', 'aprovações']]
+  .filter(([n]) => n).map(([n, um, varios]) => `${n} ${n === 1 ? um : varios}`).join(' · '));
 
 const FILTROS = {
   atl: [['ativos', 'Com acesso ativo'], ['sem_uso', 'Sem uso'], ['suspensos', 'Suspensos'], ['excecoes', 'Exceções com prazo'], ['todos', 'Todos']],
-  bb: [['membros', 'Todos os membros'], ['sem_uso', 'Sem commit/PR'], ['pendentes', 'Saíram da organização'], ['fora_da_org', 'Fora da organização'], ['excecoes', 'Exceções com prazo']],
+  bb: [['membros', 'Todos os membros'], ['sem_uso', 'Sem atividade'], ['pendentes', 'Desligados (RH)'], ['jira_suspenso', 'Jira suspenso'], ['fora_da_org', 'Fora da organização'], ['excecoes', 'Exceções com prazo']],
 };
 
 export default function Atlassian() {
@@ -76,6 +79,7 @@ export default function Atlassian() {
       if (!u.bitbucket) return false;
       if (situacao === 'sem_uso' && !(u.bb_sem_uso && !u.bb_pendente)) return false;
       if (situacao === 'pendentes' && !u.bb_pendente) return false;
+      if (situacao === 'jira_suspenso' && !u.atl_suspenso) return false;
       if (situacao === 'fora_da_org' && !u.fora_da_org) return false;
       if (situacao === 'excecoes' && !u.excecao_bb) return false;
     }
@@ -122,8 +126,10 @@ export default function Atlassian() {
     Excecao: u.excecao_atl ? `ate ${fmtData(u.excecao_atl.ate)}: ${u.excecao_atl.motivo || ''}` : '',
   } : {
     Nome: u.name, Email: u.email || '(fora da organizacao)',
-    Situacao: u.bb_pendente ? 'Saiu da organizacao, ainda no Bitbucket' : u.bb_sem_uso ? `Sem commit/PR ha ${dias}+ dias` : 'Em uso',
-    'Ultimo commit/PR': usoBB(bbProd(u), dias), Permissoes: Array.isArray(u.bb_acesso) ? u.bb_acesso.length : '',
+    Situacao: u.bb_pendente ? 'Desligado (RH), ainda no Bitbucket' : u.bb_sem_uso ? `Sem atividade ha ${dias}+ dias` : 'Em uso',
+    'Ultima atividade': usoBB(bbProd(u), dias), Acao: TIPO[bbProd(u)?.acao?.tipo] || '', Repositorio: bbProd(u)?.acao?.repo || '',
+    [`Atividade ${dias} dias`]: resumoBB(bbProd(u)?.contagem), 'Na Atlassian': u.fora_da_org ? 'fora da org' : u.ativo ? 'ativo' : 'suspenso',
+    Permissoes: Array.isArray(u.bb_acesso) ? u.bb_acesso.length : '',
     Excecao: u.excecao_bb ? `ate ${fmtData(u.excecao_bb.ate)}: ${u.excecao_bb.motivo || ''}` : '',
   })), visao === 'atl' ? 'atlassian-jira-confluence.csv' : 'bitbucket-membros.csv');
 
@@ -225,10 +231,10 @@ export default function Atlassian() {
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 12 }}>
               <Card titulo="Membros do workspace" valor={bb.membros} nota="com acesso aos repositórios" onClick={() => setSituacao('membros')} />
-              <Card titulo={`Sem commit/PR há ${dias}+ dias`} valor={bb.uso_lido ? bb.sem_uso : '—'} icon={<Clock size={14} />} cor={bb.sem_uso ? 'var(--priority)' : undefined}
-                nota={bb.uso_lido ? 'nenhum commit, pull request ou revisão' : 'uso ainda não lido'} onClick={() => setSituacao('sem_uso')} />
-              <Card titulo="Saíram da organização" valor={bb.suspensos_na_org} cor={bb.suspensos_na_org ? 'var(--danger)' : undefined}
-                nota="suspensos na Atlassian, ainda com acesso aos repositórios" onClick={() => setSituacao('pendentes')} />
+              <Card titulo={`Sem atividade há ${dias}+ dias`} valor={bb.uso_lido ? bb.sem_uso : '—'} icon={<Clock size={14} />} cor={bb.sem_uso ? 'var(--priority)' : undefined}
+                nota={bb.uso_lido ? 'nenhum commit, PR, revisão ou aprovação' : 'uso ainda não lido'} onClick={() => setSituacao('sem_uso')} />
+              <Card titulo="Desligados (RH)" valor={bb.suspensos_na_org} cor={bb.suspensos_na_org ? 'var(--danger)' : undefined}
+                nota="na lista de desligados do RH e ainda com acesso aos repositórios" onClick={() => setSituacao('pendentes')} />
               <Card titulo="Fora da organização" valor={bb.fora_da_org} nota="contas só do Bitbucket (sem e-mail)" onClick={() => setSituacao('fora_da_org')} />
             </div>
           )}
@@ -321,10 +327,10 @@ export default function Atlassian() {
                 </table>
               ) : (
                 <table className="table">
-                  <thead><tr><th>Pessoa</th><th>Situação</th><th>Último commit/PR</th><th>Na Atlassian</th></tr></thead>
+                  <thead><tr><th>Pessoa</th><th>Situação</th><th>Última atividade</th><th>Atividade em {dias} dias</th><th>Na Atlassian</th></tr></thead>
                   <tbody>
-                    {!users && <tr><td colSpan={4}><Skeleton rows={5} height={36} /></td></tr>}
-                    {users && lista.length === 0 && <tr><td colSpan={4} className="small muted">Ninguém neste filtro.</td></tr>}
+                    {!users && <tr><td colSpan={5}><Skeleton rows={5} height={36} /></td></tr>}
+                    {users && lista.length === 0 && <tr><td colSpan={5} className="small muted">Ninguém neste filtro.</td></tr>}
                     {lista.map(u => {
                       const p = bbProd(u);
                       return (
@@ -333,17 +339,21 @@ export default function Atlassian() {
                           <td>
                             {u.excecao_bb ? <Badge tone="info" title={u.excecao_bb.motivo || ''}>Exceção até {fmtData(u.excecao_bb.ate)}</Badge>
                               : u.ignorado ? <Badge title="Regra ATLASSIAN_IGNORAR">Ignorado (regra)</Badge>
-                              : u.bb_pendente ? <Badge tone="danger">Saiu da organização</Badge>
-                              : u.bb_sem_uso ? <Badge tone="warning"><Clock size={12} />Sem commit/PR {dias}+ dias</Badge>
+                              : u.bb_pendente ? <Badge tone="danger" title={u.rh ? `RH: ${u.rh.nome_rh || ''} · desligado em ${fmtData(u.rh.desligado_em)}${u.rh.confianca === 'revisar' ? ' · casamento a revisar' : ''}` : ''}>
+                                  Desligado (RH){u.rh?.confianca === 'revisar' ? ' · revisar' : ''}</Badge>
+                              : u.bb_sem_uso ? <Badge tone="warning"><Clock size={12} />Sem atividade {dias}+ dias</Badge>
                               : <Badge tone="success">Em uso</Badge>}
-                            {u.bb_pendente && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
+                            {(u.bb_pendente || u.bb_sem_uso) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
                               <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }} title={u.bb_acesso.map(a => `${a.repo} (${a.permissao})`).join('\n')}>
                                 tem permissão em {u.bb_acesso.length} repositório(s)
                               </div>
                             )}
                             {excecaoUI(u, u.excecao_bb, u.ignorado, u.bb_pendente || u.bb_sem_uso)}
                           </td>
-                          <td className={cx('small', p && !p.sem_data && (p.dias === null || p.dias === undefined) && 'muted')}>{usoBB(p, dias)}</td>
+                          <td className={cx('small', p && !p.sem_data && (p.dias === null || p.dias === undefined) && 'muted')}>
+                            {p?.acao ? <>{TIPO[p.acao.tipo] || p.acao.tipo} · {usoBB(p, dias)}<div className="xs muted mono">{p.acao.repo}</div></> : usoBB(p, dias)}
+                          </td>
+                          <td className="small">{resumoBB(p?.contagem) || <span className="muted">—</span>}</td>
                           <td className="small">{u.fora_da_org ? <span className="muted">fora da organização</span>
                             : !u.ativo ? <span className="muted">suspenso</span>
                             : atlProds(u).length ? `ativo (${atlProds(u).map(x => x.nome).join(', ')})` : <span className="muted">sem produto</span>}</td>

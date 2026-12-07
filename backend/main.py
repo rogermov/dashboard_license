@@ -2141,6 +2141,11 @@ def _atl_tables(conn):
             conn.execute(f"""INSERT OR IGNORE INTO atlassian_excecoes (account_id, escopo, nome, email, motivo, ate, criado_por, criado_em)
                 SELECT account_id, '{esc}', nome, email, motivo, ate, criado_por, criado_em FROM atlassian_excecoes_v1""")
         conn.execute("DROP TABLE atlassian_excecoes_v1")
+    # Remoção guiada do Bitbucket (a API não remove membros): quem o admin marcou como removido no Bitbucket.
+    # O sync confirma (confirmado_em) quando a conta some do workspace; se continuar lá, o painel avisa.
+    conn.execute("""CREATE TABLE IF NOT EXISTS bitbucket_remocoes (
+        account_id TEXT PRIMARY KEY, nome TEXT, email TEXT, marcado_em TEXT DEFAULT CURRENT_TIMESTAMP, marcado_por TEXT,
+        confirmado_em TEXT)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1), synced_at TEXT, total INTEGER, error TEXT)""")
 
@@ -2196,6 +2201,8 @@ def atlassian_sync():
                             ult, acao, cont = atl_api.resumir_atividade(atv, [u["account_id"], "email:" + (u["email"] or "").lower(),
                                                                               "nome:" + (u["name"] or "").strip().lower()])
                             p.update({"last_active": ult, "sem_data": False, "janela": ATL_SEM_USO_DIAS, "acao": acao, "contagem": cont})
+                            if not u["email"] and u["account_id"] in atv.get("emails", {}):
+                                p["email_commit"] = atv["emails"][u["account_id"]][1]
                     bb_msg += f" Uso (commits/PRs) lido em {atv['repos']} repositórios."
                 except Exception as e:
                     bb_msg += f" Uso do Bitbucket não lido: {str(e)[:150]}"
@@ -2209,9 +2216,15 @@ def atlassian_sync():
                 (u["account_id"], u["email"], u["name"], u["status"], u["membership"], u["account_type"], u["added_to_org"],
                  json.dumps(u["products"]), max(lasts) if lasts else None, u.get("directory_id")))
         if bb_n:
-            # Quem saiu da org mas segue no Bitbucket: em que repositórios tem acesso DIRETO (o que trava a remoção).
+            # Candidatos a sair do Bitbucket (sem atividade, fora/suspenso na org ou marcados como removidos):
+            # em que repositórios têm acesso DIRETO — é o que faz o "Remove" parecer funcionar e a pessoa continuar.
+            marcados = {r[0] for r in conn.execute("SELECT account_id FROM bitbucket_remocoes WHERE confirmado_em IS NULL")}
+            ids_bb = {u["account_id"] for u in users if any(p["key"] == "bitbucket" for p in u["products"])}
+            conn.execute("UPDATE bitbucket_remocoes SET confirmado_em=CURRENT_TIMESTAMP WHERE confirmado_em IS NULL AND account_id NOT IN (%s)"
+                         % ",".join("?" * len(ids_bb)), tuple(ids_bb))
             for u in users:
-                if any(p["key"] == "bitbucket" for p in u["products"]) and not _atl_ativo(u):
+                bbp = next((p for p in u["products"] if p["key"] == "bitbucket"), None)
+                if bbp and (not _atl_ativo(u) or u["account_id"] in marcados or (not bbp.get("sem_data") and not bbp.get("last_active"))):
                     try:
                         conn.execute("UPDATE atlassian_users SET bb_acesso=? WHERE account_id=?",
                                      (json.dumps(atl_api.get_bitbucket_acesso_direto(u["account_id"])), u["account_id"]))
@@ -2254,6 +2267,10 @@ def _atl_rows(conn) -> list:
         if r["e"] and (r["e"] not in rh or r["confidence"] == "agir"):
             rh[r["e"]] = {"confianca": r["confidence"], "nome_rh": r["person_name"], "desligado_em": r["termination_date"]}
     exc = {(r["account_id"], r["escopo"]): dict(r) for r in conn.execute("SELECT * FROM atlassian_excecoes WHERE ate >= ?", (hoje,))}
+    remocao = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM bitbucket_remocoes WHERE confirmado_em IS NULL")}
+    ult_sync = (conn.execute("SELECT synced_at FROM atlassian_sync WHERE id=1").fetchone() or [None])[0] or ""
+    for x in remocao.values():   # o sync depois da marcação ainda viu a pessoa no workspace
+        x["ainda_aparece"] = bool(ult_sync) and ult_sync > (x["marcado_em"] or "")
     for r in conn.execute("SELECT * FROM atlassian_users"):
         d = dict(r)
         d["products"] = json.loads(d["products"] or "[]")
@@ -2278,6 +2295,10 @@ def _atl_rows(conn) -> list:
         # Pendente no Bitbucket = desligado pelo RH e ainda membro do workspace.
         d["bb_pendente"] = d["bitbucket"] and bool(d["rh"]) and not d["ignorado_bb"]
         d["fora_da_org"] = d["account_type"] == "bitbucket"
+        bbp = next((p for p in d["products"] if p["key"] == "bitbucket"), None)
+        d["email_commit"] = (bbp or {}).get("email_commit") if not d["email"] else None
+        # Marcado como removido, mas o último sync ainda viu a pessoa no workspace.
+        d["bb_remocao"] = remocao.get(d["account_id"]) if d["bitbucket"] else None
         d["bb_sem_uso"] = any(p["key"] == "bitbucket" and p["sem_uso"] for p in d["products"])
         # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.
         d["pode_suspender"] = d["ativo"] and not d["ignorado_atl"] and bool(d.get("directory_id")) and bool(d["email"]) and not d["fora_da_org"]             and any(p["key"] != "bitbucket" for p in d["products"])
@@ -2307,6 +2328,10 @@ def _atl_resumo(conn) -> dict:
                           "sem_uso": sum(1 for u in rows if u["bb_sem_uso"] and not u["bb_pendente"]),
                           "uso_lido": any(p["key"] == "bitbucket" and not p.get("sem_data") for u in rows for p in u["products"])},
             "excecoes": sum(1 for u in rows if u["excecao"]),
+            "bb_remocao": {"a_remover": sum(1 for u in rows if (u["bb_pendente"] or u["bb_sem_uso"]) and not u["ignorado_bb"] and not u["bb_remocao"]),
+                           "aguardando": sum(1 for u in rows if u["bb_remocao"]),
+                           "confirmadas": [dict(r) for r in conn.execute(
+                               "SELECT * FROM bitbucket_remocoes WHERE confirmado_em IS NOT NULL ORDER BY confirmado_em DESC LIMIT 50")]},
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
             "erro": sync["error"] if sync else None,
             "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and any(p["key"] != "bitbucket" for p in u["products"])),
@@ -2432,6 +2457,42 @@ def atlassian_excecao_remover(account_id: str, escopo: str = "atlassian"):
     try:
         _atl_tables(conn)
         conn.execute("DELETE FROM atlassian_excecoes WHERE account_id=? AND escopo=?", (account_id, escopo))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True}
+
+class BbRemocaoRequest(BaseModel):
+    account_ids: list[str] = []
+
+@app.post("/bitbucket/remocoes")
+def bitbucket_remocao_marcar(req: BbRemocaoRequest, request: Request):
+    """'Já removi no Bitbucket': o painel guarda e o próximo sync confirma se a pessoa saiu mesmo do workspace."""
+    if not req.account_ids or len(req.account_ids) > 100:
+        raise HTTPException(status_code=400, detail="Informe de 1 a 100 pessoas.")
+    conn = get_db()
+    try:
+        _atl_tables(conn)
+        n = 0
+        for aid in req.account_ids:
+            u = conn.execute("SELECT name, email FROM atlassian_users WHERE account_id=?", (aid,)).fetchone()
+            if not u:
+                continue
+            conn.execute("""INSERT INTO bitbucket_remocoes (account_id, nome, email, marcado_por) VALUES (?,?,?,?)
+                ON CONFLICT(account_id) DO UPDATE SET marcado_em=CURRENT_TIMESTAMP, marcado_por=excluded.marcado_por, confirmado_em=NULL""",
+                (aid, u["name"], u["email"], _actor(request)))
+            n += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "marcados": n}
+
+@app.delete("/bitbucket/remocoes/{account_id}")
+def bitbucket_remocao_desmarcar(account_id: str):
+    conn = get_db()
+    try:
+        _atl_tables(conn)
+        conn.execute("DELETE FROM bitbucket_remocoes WHERE account_id=?", (account_id,))
         conn.commit()
     finally:
         conn.close()

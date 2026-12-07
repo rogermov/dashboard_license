@@ -5,6 +5,7 @@ import { useOffboarding } from '../../hooks/useOffboarding.jsx';
 import { exportCSV } from '../../lib/csv.js';
 import { PLATFORMS, PLATFORM_LABELS as PL } from '../../lib/platforms.js';
 import DeactivateModal from '../../components/DeactivateModal.jsx';
+import PessoaErradaModal from '../../components/PessoaErradaModal.jsx';
 import { Badge, CountUp, Empty, Notice, PlatformTag, SearchInput, Segmented, Skeleton, cx, fmtDate, useDebounced, useToast } from '../../components/ui.jsx';
 
 // Em qual faixa cada conta cai. A ordem das faixas é a ordem de prioridade.
@@ -109,18 +110,9 @@ export default function Remover() {
     .map(a => ({ matricula: p.matricula, person_name: p.name, platform: a.platform, account_email: a.email }))), [people, selected]);
   const selectedPeople = new Set(selectedItems.map(i => i.matricula)).size;
 
-  const pessoaErrada = async (p, a) => {
-    const motivo = window.prompt(
-      `${a.email} não é de ${p.name}?\n\nO casamento é desfeito de vez: a conta sai da lista e não volta para esta pessoa. Nada é alterado na conta.`
-      + '\n\nMotivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
-    if (motivo === null) return;
-    try {
-      const r = await api.post('/offboarding/pessoa-errada', { matricula: p.matricula, platform: a.platform, account_email: a.email, motivo });
-      showToast(r.message || 'Feito.');
-      setSelected(prev => { const n = new Set(prev); n.delete(key(p.matricula, a)); return n; });
-      load(); refresh();
-    } catch (e) { showToast(e.message || 'Erro ao desfazer o casamento.', true); }
-  };
+  const [errada, setErrada] = useState(null);
+  const pessoaErrada = (p, a) => setErrada({ matricula: p.matricula, person_name: p.name, termination_date: p.termination_date,
+    platform: a.platform, account_email: a.email, method: a.method, _key: key(p.matricula, a) });
 
   const downloadAdScript = async () => {
     try {
@@ -144,6 +136,10 @@ export default function Remover() {
   return (
     <>
       {toast}
+      {errada && <PessoaErradaModal item={errada} onClose={() => setErrada(null)} onDone={() => {
+        setSelected(prev => { const n = new Set(prev); n.delete(errada._key); return n; });
+        setErrada(null); load(); refresh();
+      }} />}
       <div className="page-header">
         <div>
           <h1 className="h1">Remover acesso</h1>

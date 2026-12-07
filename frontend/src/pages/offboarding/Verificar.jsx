@@ -4,6 +4,7 @@ import { api } from '../../hooks/api.js';
 import { useOffboarding } from '../../hooks/useOffboarding.jsx';
 import { exportCSV } from '../../lib/csv.js';
 import { PLATFORM_LABELS as PL } from '../../lib/platforms.js';
+import PessoaErradaModal from '../../components/PessoaErradaModal.jsx';
 import { Badge, Empty, Notice, PlatformTag, SearchInput, Skeleton, Tabs, fmtDate, fmtDateTime, useDebounced, useToast } from '../../components/ui.jsx';
 
 const ACT_STATUS = {
@@ -87,20 +88,9 @@ export default function Verificar() {
     finally { setBusy(null); }
   };
 
-  const pessoaErrada = async (a) => {
-    const reativar = !!a.can_reactivate;
-    const motivo = window.prompt(
-      `${a.account_email} não é de ${a.person_name}?\n\nO casamento é desfeito de vez (a conta não volta para a lista)`
-      + (reativar ? ' e a conta é REATIVADA.' : '.')
-      + '\n\nMotivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
-    if (motivo === null) return;
-    setBusy(a.id);
-    try {
-      const r = await api.post('/offboarding/pessoa-errada', { matricula: a.matricula, platform: a.platform, account_email: a.account_email, motivo, reativar });
-      showToast(r.message || 'Feito.'); load(); refresh();
-    } catch (e) { showToast(e.message || 'Erro ao desfazer o casamento.', true); }
-    finally { setBusy(null); }
-  };
+  const [errada, setErrada] = useState(null);
+  const pessoaErrada = a => setErrada({ matricula: a.matricula, person_name: a.person_name, platform: a.platform,
+    account_email: a.account_email, reativar: !!a.can_reactivate });
 
   const downloadAdScript = async () => {
     const r = await fetch('/api/offboarding/ad-local-script');
@@ -117,6 +107,7 @@ export default function Verificar() {
   return (
     <>
       {toast}
+      {errada && <PessoaErradaModal item={errada} onClose={() => setErrada(null)} onDone={() => { setErrada(null); load(); refresh(); }} />}
       <div className="page-header">
         <div>
           <h1 className="h1">Verificar</h1>

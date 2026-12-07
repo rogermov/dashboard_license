@@ -179,18 +179,23 @@ def _bb_get(sess, url):
 
 
 def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
-    """{"conta": {account_id: iso}, "email": {email: iso}, "nome": {nome: iso}, "repos": n_varridos, "janela": dias}
-    com a data mais recente de uso de cada pessoa dentro da janela."""
+    """Eventos de cada pessoa nos últimos `dias`, por chave (account_id, "email:..." do commit, "nome:..."):
+    {"chaves": {chave: {id_evento: (iso, tipo, repo)}}, "repos": n_varridos, "janela": dias}.
+    tipo: commit | pr (abriu PR) | revisao (comentou/revisou) | aprovacao. Um commit entra em todas as chaves
+    que ele tem (conta, e-mail e nome); quem junta as chaves de uma pessoa usa resumir_atividade(), que não
+    conta o mesmo evento duas vezes."""
     cfg = cfg or bitbucket_config()
     sess = requests.Session()
     sess.auth = (cfg["email"], cfg["token"])
     sess.headers["Accept"] = "application/json"
     lim = (_dt.utcnow() - _td(days=dias)).strftime("%Y-%m-%dT%H:%M:%S")
-    out = {"conta": {}, "email": {}, "nome": {}, "repos": 0, "janela": dias}
-
-    def marca(tipo, chave, quando):
-        if chave and quando and quando[:19] >= lim and quando > out[tipo].get(chave, ""):
-            out[tipo][chave] = quando
+    out = {"chaves": {}, "repos": 0, "janela": dias}
+    def marca(chaves, evid, quando, tipo, repo):
+        if not quando or quando[:19] < lim:
+            return
+        for ch in chaves:
+            if ch:
+                out["chaves"].setdefault(ch, {})[evid] = (quando, tipo, repo)
 
     repos, url = [], f"/repositories/{cfg['workspace']}?pagelen=100&fields=next,values.slug,values.updated_on"
     while url:
@@ -201,8 +206,9 @@ def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
         if (rp.get("updated_on") or "")[:19] < lim:
             continue
         out["repos"] += 1
-        base = f"/repositories/{cfg['workspace']}/{rp['slug']}"
-        url = base + "/commits?pagelen=100&fields=next,values.date,values.author.raw,values.author.user.account_id"
+        slug = rp["slug"]
+        base = f"/repositories/{cfg['workspace']}/{slug}"
+        url = base + "/commits?pagelen=100&fields=next,values.hash,values.date,values.author.raw,values.author.user.account_id"
         while url:
             j, fim = _bb_get(sess, url), False
             for c in j.get("values") or []:
@@ -210,22 +216,40 @@ def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
                     fim = True
                     break
                 a = c.get("author") or {}
-                marca("conta", (a.get("user") or {}).get("account_id"), c["date"])
+                aid = (a.get("user") or {}).get("account_id")
                 m = _re.match(r"\s*(.*?)\s*<([^>]+)>", a.get("raw") or "")
-                if m:
-                    marca("email", m.group(2).strip().lower(), c["date"])
-                    marca("nome", m.group(1).strip().lower(), c["date"])
+                marca([aid, m and "email:" + m.group(2).strip().lower(), m and "nome:" + m.group(1).strip().lower()],
+                      "c:" + (c.get("hash") or ""), c["date"], "commit", slug)
             url = None if fim else j.get("next")
         url = (base + f'/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50&q=updated_on>="{lim}"'
-               "&fields=next,values.created_on,values.author.account_id,values.participants.user.account_id,values.participants.participated_on")
+               "&fields=next,values.id,values.created_on,values.author.account_id,values.participants.user.account_id,"
+               "values.participants.participated_on,values.participants.approved")
         while url:
             j = _bb_get(sess, url)
             for p in j.get("values") or []:
-                marca("conta", (p.get("author") or {}).get("account_id"), p.get("created_on"))
+                autor, pid = (p.get("author") or {}).get("account_id"), f"{slug}#{p.get('id')}"
+                marca([autor], "p:" + pid, p.get("created_on"), "pr", slug)
                 for pa in p.get("participants") or []:
-                    marca("conta", (pa.get("user") or {}).get("account_id"), pa.get("participated_on"))
+                    quem = (pa.get("user") or {}).get("account_id")
+                    if quem and quem != autor:
+                        marca([quem], f"r:{pid}:{quem}", pa.get("participated_on"), "aprovacao" if pa.get("approved") else "revisao", slug)
             url = j.get("next")
     return out
+
+
+def resumir_atividade(atv: dict, chaves: list):
+    """Junta os eventos das chaves de uma pessoa (sem repetir) -> (ultimo_iso, {"tipo","repo"}, contagem) ou (None, None, zeros)."""
+    ev = {}
+    for ch in chaves:
+        ev.update(atv["chaves"].get(ch) or {})
+    cont = {"commits": 0, "prs": 0, "revisoes": 0, "aprovacoes": 0}
+    nome = {"commit": "commits", "pr": "prs", "revisao": "revisoes", "aprovacao": "aprovacoes"}
+    for quando, tipo, repo in ev.values():
+        cont[nome[tipo]] += 1
+    if not ev:
+        return None, None, cont
+    quando, tipo, repo = max(ev.values(), key=lambda e: e[0])
+    return quando, {"tipo": tipo, "repo": repo}, cont
 
 
 def get_bitbucket_acesso_direto(account_id: str, cfg=None) -> list:

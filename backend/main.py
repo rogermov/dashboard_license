@@ -2192,10 +2192,10 @@ def atlassian_sync():
                         for p in u["products"]:
                             if p["key"] != "bitbucket":
                                 continue
-                            datas = [atv["conta"].get(u["account_id"]), atv["email"].get((u["email"] or "").lower()),
-                                     atv["nome"].get((u["name"] or "").strip().lower())]
-                            datas = [d for d in datas if d]
-                            p.update({"last_active": max(datas) if datas else None, "sem_data": False, "janela": ATL_SEM_USO_DIAS})
+                            # Junta o que veio pela conta, pelo e-mail do commit e pelo nome (cada evento conta uma vez só).
+                            ult, acao, cont = atl_api.resumir_atividade(atv, [u["account_id"], "email:" + (u["email"] or "").lower(),
+                                                                              "nome:" + (u["name"] or "").strip().lower()])
+                            p.update({"last_active": ult, "sem_data": False, "janela": ATL_SEM_USO_DIAS, "acao": acao, "contagem": cont})
                     bb_msg += f" Uso (commits/PRs) lido em {atv['repos']} repositórios."
                 except Exception as e:
                     bb_msg += f" Uso do Bitbucket não lido: {str(e)[:150]}"
@@ -2246,6 +2246,13 @@ def _atl_rows(conn) -> list:
     _atl_tables(conn)
     out, ignorar = [], _atl_ignorar()
     hoje = datetime.utcnow().strftime("%Y-%m-%d")
+    # Desligado = está na lista do RH e o motor de desligamento casou a conta (Remover ou Revisar).
+    # Ter o Jira suspenso NÃO quer dizer que saiu da empresa (o painel suspende quem não usa o Jira).
+    rh = {}
+    for r in conn.execute("""SELECT LOWER(account_email) e, confidence, person_name, termination_date FROM offboarding_matches
+                             WHERE platform IN ('bitbucket','jira') AND confidence IN ('agir','revisar')"""):
+        if r["e"] and (r["e"] not in rh or r["confidence"] == "agir"):
+            rh[r["e"]] = {"confianca": r["confidence"], "nome_rh": r["person_name"], "desligado_em": r["termination_date"]}
     exc = {(r["account_id"], r["escopo"]): dict(r) for r in conn.execute("SELECT * FROM atlassian_excecoes WHERE ate >= ?", (hoje,))}
     for r in conn.execute("SELECT * FROM atlassian_users"):
         d = dict(r)
@@ -2266,7 +2273,10 @@ def _atl_rows(conn) -> list:
         d["bitbucket"] = any(p["key"] == "bitbucket" for p in d["products"])
         # Suspenso na organização, mas ainda membro do workspace do Bitbucket (não ligado à org):
         # continua com acesso aos repositórios — quase sempre alguém que saiu.
-        d["bb_pendente"] = d["bitbucket"] and not d["ativo"] and not d["ignorado_bb"]
+        d["rh"] = rh.get((d["email"] or "").lower())
+        d["atl_suspenso"] = not d["ativo"] and not d["account_type"] == "bitbucket"
+        # Pendente no Bitbucket = desligado pelo RH e ainda membro do workspace.
+        d["bb_pendente"] = d["bitbucket"] and bool(d["rh"]) and not d["ignorado_bb"]
         d["fora_da_org"] = d["account_type"] == "bitbucket"
         d["bb_sem_uso"] = any(p["key"] == "bitbucket" and p["sem_uso"] for p in d["products"])
         # Suspender pelo painel: conta da organização, ativa, com algum produto além do Bitbucket.

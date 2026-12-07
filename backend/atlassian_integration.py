@@ -248,6 +248,60 @@ def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
     return out
 
 
+def get_bitbucket_ultimo_pr(account_id: str, cfg=None):
+    """Último PR aberto pela pessoa em todo o workspace (qualquer data) -> (iso, "pr", repo) ou None. 1 requisição."""
+    cfg = cfg or bitbucket_config()
+    sess = requests.Session()
+    sess.auth = (cfg["email"], cfg["token"])
+    j = _bb_get(sess, f"/workspaces/{cfg['workspace']}/pullrequests/{account_id}?state=OPEN&state=MERGED&state=DECLINED"
+                      "&state=SUPERSEDED&pagelen=1&sort=-created_on&fields=values.created_on,values.destination.repository.slug")
+    v = (j.get("values") or [None])[0]
+    return (v["created_on"], "pr", ((v.get("destination") or {}).get("repository") or {}).get("slug")) if v else None
+
+
+def get_bitbucket_historico(procurar: dict, max_paginas: int = 3, max_req: int = 400, cfg=None) -> dict:
+    """Último commit de cada pessoa em `procurar` ({account_id: [chaves]}, chaves como em get_bitbucket_atividade),
+    sem limite de data. Percorre os repositórios do mais recente para o mais antigo e para quando a data achada de
+    cada pessoa já é mais nova que o próximo repositório (nada depois pode ser mais recente). Lê no máximo
+    `max_paginas` páginas de 100 commits por repositório e `max_req` requisições no total; se o Bitbucket limitar
+    (429), devolve o que achou. -> ({account_id: (iso, "commit", repo)}, completo)"""
+    cfg = cfg or bitbucket_config()
+    sess = requests.Session()
+    sess.auth = (cfg["email"], cfg["token"])
+    sess.headers["Accept"] = "application/json"
+    dono = {ch: aid for aid, chs in procurar.items() for ch in chs if ch}
+    achado, faltam, req, completo = {}, set(procurar), 0, False
+    try:
+        repos, url = [], f"/repositories/{cfg['workspace']}?pagelen=100&fields=next,values.slug,values.updated_on"
+        while url:
+            j = _bb_get(sess, url); req += 1
+            repos += j.get("values") or []
+            url = j.get("next")
+        repos.sort(key=lambda r: r.get("updated_on") or "", reverse=True)
+        for i, rp in enumerate(repos):
+            if not faltam or req >= max_req:
+                break
+            url, pag = (f"/repositories/{cfg['workspace']}/{rp['slug']}/commits?pagelen=100"
+                        "&fields=next,values.date,values.author.raw,values.author.user.account_id"), 0
+            while url and pag < max_paginas and req < max_req:
+                j = _bb_get(sess, url); req += 1; pag += 1
+                for c in j.get("values") or []:
+                    a = c.get("author") or {}
+                    m = _re.match(r"\s*(.*?)\s*<([^>]+)>", a.get("raw") or "")
+                    for ch in ((a.get("user") or {}).get("account_id"), m and "email:" + m.group(2).strip().lower(),
+                               m and "nome:" + m.group(1).strip().lower()):
+                        aid = dono.get(ch) if ch else None
+                        if aid and c.get("date") and c["date"] > achado.get(aid, ("",))[0]:
+                            achado[aid] = (c["date"], "commit", rp["slug"])
+                url = j.get("next")
+            prox = (repos[i + 1].get("updated_on") or "") if i + 1 < len(repos) else ""
+            faltam = {aid for aid in faltam if aid not in achado or achado[aid][0] < prox}
+        completo = req < max_req
+    except Exception as e:
+        print(f"[bitbucket] histórico parcial ({req} requisições): {e}")
+    return achado, completo
+
+
 def resumir_atividade(atv: dict, chaves: list):
     """Junta os eventos das chaves de uma pessoa (sem repetir) -> (ultimo_iso, {"tipo","repo"}, contagem) ou (None, None, zeros)."""
     ev = {}

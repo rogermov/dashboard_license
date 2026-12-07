@@ -2285,6 +2285,18 @@ def atlassian_sync():
                     u["products"].append({"key": "bitbucket", "nome": "Bitbucket", "last_active": None, "sem_data": True})
                 bb_n = len(membros)
                 bb_msg = f" Bitbucket: {bb_n} membros."
+                # Membro x colaborador (só acesso direto a repositório: não aparece no User directory).
+                try:
+                    papeis = atl_api.get_bitbucket_papeis()
+                    for u in users:
+                        for p in u["products"]:
+                            if p["key"] == "bitbucket":
+                                p["papel"] = papeis.get(u["account_id"])
+                    n_col = sum(1 for v in papeis.values() if v == "collaborator")
+                    if n_col:
+                        bb_msg += f" {n_col} colaborador(es) com acesso só por repositório."
+                except Exception as e:
+                    print(f"[atlassian] papeis bitbucket: {e}")
                 # Último uso = commit ou pull request (a API não informa login). Falhou: fica sem_data.
                 try:
                     atv = atl_api.get_bitbucket_atividade(ATL_SEM_USO_DIAS)
@@ -2311,7 +2323,7 @@ def atlassian_sync():
                     for u in users:
                         for p in u["products"]:
                             if p["key"] == "bitbucket" and u["account_id"] in ant:
-                                p.update(ant[u["account_id"]])
+                                p.update({k: v for k, v in ant[u["account_id"]].items() if k != "papel"})
                     bb_msg += f" Uso do Bitbucket não lido agora ({str(e)[:120]}); mantida a leitura anterior de {len(ant)} pessoa(s)."
             except Exception as e:
                 bb_msg = f" Bitbucket NÃO sincronizado: {str(e)[:200]}"
@@ -2321,7 +2333,8 @@ def atlassian_sync():
             marcados = {r[0] for r in conn.execute("SELECT account_id FROM bitbucket_remocoes WHERE confirmado_em IS NULL")}
             for u in users:
                 bbp = next((p for p in u["products"] if p["key"] == "bitbucket"), None)
-                if bbp and (not _atl_ativo(u) or u["account_id"] in marcados or (not bbp.get("sem_data") and not bbp.get("last_active"))):
+                if bbp and (not _atl_ativo(u) or u["account_id"] in marcados or bbp.get("papel") == "collaborator"
+                            or (not bbp.get("sem_data") and not bbp.get("last_active"))):
                     try:
                         acesso[u["account_id"]] = atl_api.get_bitbucket_acesso_direto(u["account_id"])
                     except Exception as e:
@@ -2439,6 +2452,7 @@ def _atl_rows(conn) -> list:
         d = dict(r)
         d["products"] = json.loads(d["products"] or "[]")
         d["bb_acesso"] = json.loads(d.get("bb_acesso") or "null")
+        d["bb_papel"] = next((p.get("papel") for p in d["products"] if p.get("key") == "bitbucket"), None)
         d["excecao_atl"] = exc.get((d["account_id"], "atlassian"))
         d["excecao_bb"] = exc.get((d["account_id"], "bitbucket"))
         d["excecao"] = d["excecao_atl"] or d["excecao_bb"]

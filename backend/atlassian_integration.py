@@ -324,9 +324,27 @@ def get_bitbucket_acesso_direto(account_id: str, cfg=None) -> list:
     sess = requests.Session()
     sess.auth = (cfg["email"], cfg["token"])
     out, url = [], (f'/workspaces/{cfg["workspace"]}/permissions/repositories?pagelen=100&q=user.account_id="{account_id}"'
-                    "&fields=next,values.repository.name,values.permission")
+                    "&fields=next,values.repository.name,values.repository.full_name,values.permission")
     while url:
         j = _bb_get(sess, url)
-        out += [{"repo": (v.get("repository") or {}).get("name"), "permissao": v.get("permission")} for v in j.get("values") or []]
+        out += [{"repo": (v.get("repository") or {}).get("name"), "full_name": (v.get("repository") or {}).get("full_name"),
+                 "permissao": v.get("permission")} for v in j.get("values") or []]
+        url = j.get("next")
+    return out
+
+
+def get_bitbucket_papeis(cfg=None) -> dict:
+    """{account_id: 'owner'|'member'|'collaborator'}. Colaborador = NÃO é membro do workspace, só tem
+    permissão dada direto em repositório(s): some do User directory, mas continua com acesso."""
+    cfg = cfg or bitbucket_config()
+    sess = requests.Session()
+    sess.auth = (cfg["email"], cfg["token"])
+    out, url = {}, f'/workspaces/{cfg["workspace"]}/permissions?pagelen=100&fields=next,values.permission,values.user.account_id'
+    while url:
+        j = _bb_get(sess, url)
+        for v in j.get("values") or []:
+            aid = (v.get("user") or {}).get("account_id")
+            if aid:
+                out[aid] = v.get("permission")
         url = j.get("next")
     return out

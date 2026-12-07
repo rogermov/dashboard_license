@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, RotateCcw } from 'lucide-react';
+import { Download, RotateCcw, UserX } from 'lucide-react';
 import { api } from '../../hooks/api.js';
 import { useOffboarding } from '../../hooks/useOffboarding.jsx';
 import { exportCSV } from '../../lib/csv.js';
@@ -10,13 +10,13 @@ const ACT_STATUS = {
   ok: ['Feito', 'success'], manual: ['Feito (manual)', 'success'], simulado: ['Simulado', 'info'],
   erro: ['Erro', 'danger'], bloqueado: ['Bloqueado', 'warning'], alerta: ['Voltou a ficar ativa', 'priority'],
 };
-const ACTION_LABEL = { desativar: 'Desativar', reativar: 'Reativar/desfazer', modo: 'Modo', revertido: 'Verificação', downgrade: 'Downgrade DocuSign (Free + Viewer)', licenca: 'Troca de licença Google' };
+const ACTION_LABEL = { desativar: 'Desativar', reativar: 'Reativar/desfazer', modo: 'Modo', revertido: 'Verificação', pessoa_errada: 'Pessoa errada', downgrade: 'Downgrade DocuSign (Free + Viewer)', licenca: 'Troca de licença Google' };
 const PERSON_STATUS = {
   agir: ['Remover', 'danger'], revisar: ['Revisar', 'warning'], recontratado: ['Recontratado', 'success'],
   sem_conta: ['Sem conta ativa', undefined], fora_da_gestao: ['Fora da gestão', undefined],
 };
 
-function ActionsTable({ rows, onReactivate, busy }) {
+function ActionsTable({ rows, onReactivate, onPessoaErrada, busy }) {
   return (
     <div className="table-wrap">
       <table className="table" style={{ minWidth: 820 }}>
@@ -33,7 +33,17 @@ function ActionsTable({ rows, onReactivate, busy }) {
                 <td className="small">{ACTION_LABEL[a.action] || a.action}</td>
                 <td style={{ maxWidth: 340 }}><Badge tone={tone}>{label}</Badge>{a.resolvido && <> <Badge tone="success">Resolvido</Badge></>}<div className="xs muted" style={{ marginTop: 4 }}>{a.detail}</div>{a.resolvido && <div className="xs" style={{ marginTop: 3, color: 'var(--success)' }}>{a.resolvido}</div>}</td>
                 <td className="mono xs muted">{a.actor}</td>
-                <td>{a.can_reactivate && <button type="button" className="btn btn--sm" disabled={busy === a.id} onClick={() => onReactivate(a)}><RotateCcw size={13} />Reativar</button>}</td>
+                <td>
+                  <div className="stack" style={{ gap: 6 }}>
+                    {a.can_reactivate && <button type="button" className="btn btn--sm" disabled={busy === a.id} onClick={() => onReactivate(a)}><RotateCcw size={13} />Reativar</button>}
+                    {a.pode_pessoa_errada && (
+                      <button type="button" className="btn btn--sm btn--ghost" disabled={busy === a.id} onClick={() => onPessoaErrada(a)}
+                        title="A conta não é da pessoa desligada: desfaz o casamento de vez">
+                        <UserX size={13} />Pessoa errada
+                      </button>
+                    )}
+                  </div>
+                </td>
               </tr>
             );
           })}
@@ -77,6 +87,21 @@ export default function Verificar() {
     finally { setBusy(null); }
   };
 
+  const pessoaErrada = async (a) => {
+    const reativar = !!a.can_reactivate;
+    const motivo = window.prompt(
+      `${a.account_email} não é de ${a.person_name}?\n\nO casamento é desfeito de vez (a conta não volta para a lista)`
+      + (reativar ? ' e a conta é REATIVADA.' : '.')
+      + '\n\nMotivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
+    if (motivo === null) return;
+    setBusy(a.id);
+    try {
+      const r = await api.post('/offboarding/pessoa-errada', { matricula: a.matricula, platform: a.platform, account_email: a.account_email, motivo, reativar });
+      showToast(r.message || 'Feito.'); load(); refresh();
+    } catch (e) { showToast(e.message || 'Erro ao desfazer o casamento.', true); }
+    finally { setBusy(null); }
+  };
+
   const downloadAdScript = async () => {
     const r = await fetch('/api/offboarding/ad-local-script');
     const url = URL.createObjectURL(await r.blob());
@@ -113,14 +138,15 @@ export default function Verificar() {
             <div className="stack" style={{ gap: 12 }}>
               {alerts.some(a => a.status === 'alerta') && (
                 <Notice tone="warning" action={<button type="button" className="btn btn--sm btn--dark" onClick={downloadAdScript}><Download size={14} />Script AD local</button>}>
-                  Contas que voltaram a ficar ativas depois de desativadas pelo painel. Quase sempre são do <strong>AD local</strong>: o Entra Connect reativa pela nuvem. Desative no Active Directory com o script.
+                  Contas que voltaram a ficar ativas depois de desativadas pelo painel. No <strong>Microsoft 365</strong>, quase sempre é o <strong>AD local</strong> (o Entra Connect reativa pela nuvem): desative no Active Directory com o script.
+                  No <strong>Google</strong>, alguém reativou no Admin: se a pessoa entrou depois, provavelmente o painel casou com a <strong>pessoa errada</strong>; use o botão <em>Pessoa errada</em>.
                 </Notice>
               )}
               {alerts.length === 0 ? <div className="card"><Empty title="Nenhum alerta">Tudo que foi desativado continua desativado.</Empty></div>
-                : <ActionsTable rows={alerts} onReactivate={reactivate} busy={busy} />}
+                : <ActionsTable rows={alerts} onReactivate={reactivate} onPessoaErrada={pessoaErrada} busy={busy} />}
             </div>
           )}
-          {tab === 'history' && <ActionsTable rows={actions} onReactivate={reactivate} busy={busy} />}
+          {tab === 'history' && <ActionsTable rows={actions} onReactivate={reactivate} onPessoaErrada={pessoaErrada} busy={busy} />}
           {tab === 'report' && (
             <>
               <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>

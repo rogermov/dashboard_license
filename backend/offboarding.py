@@ -266,7 +266,19 @@ def classify_rehire(term, census):
 
 # ─── Motor de correspondência ────────────────────────────────────────────────
 
-def build_matches(terminations, m365, google, docusign, others, decisions, domain_map=None):
+def conflito_identidade(rh_name, email_rh, email, employee_id=""):
+    """Sinais de que a conta achada por nome é de OUTRA pessoa. Vale mesmo com confirmação manual
+    (a conta volta para Revisar com o aviso). -> texto do aviso ou ''."""
+    email, email_rh = (email or "").lower(), (email_rh or "").lower()
+    if email_rh and "@" in email_rh and email != email_rh and email.split("@")[-1] == email_rh.split("@")[-1]:
+        return f"⚠ o RH informou outro e-mail ({email_rh})"
+    emp = (employee_id or "").strip()
+    if emp and any(ch.isalpha() for ch in emp) and len(normalize_name(emp).split()) >= 2             and normalize_name(emp) != normalize_name(rh_name) and not name_compatible(rh_name, emp):
+        return f"⚠ o Employee ID da conta indica outra pessoa ({emp})"
+    return ""
+
+
+def build_matches(terminations, m365, google, docusign, others, decisions, domain_map=None, suspeitas=None):
     """
     terminations: hr_terminations (matricula, name, company, termination_date, email_rh,
                   rehire_status, rehire_detail)
@@ -276,6 +288,8 @@ def build_matches(terminations, m365, google, docusign, others, decisions, domai
     others:   email, name, platform           (Lucid/Bitbucket/Jira importados por CSV)
     decisions: {(matricula, platform, email): 'confirmar' | 'rejeitar'}
     domain_map: load_domain_map(...) — filtra candidatos achados só por nome
+    suspeitas: {(platform, email): aviso} — contas com sinal de pessoa errada (ex.: reativada fora do
+               painel e com login depois): voltam para Revisar mesmo com confirmação manual
 
     Retorna (matches, people): matches = linhas por conta; people = {matricula: (status, detalhe)}
     com status 'agir' | 'revisar' | 'recontratado' | 'sem_conta'.
@@ -331,7 +345,7 @@ def build_matches(terminations, m365, google, docusign, others, decisions, domai
         notes = [t["rehire_detail"]] if cap else []
         rows = {}
 
-        def add(platform, email, name, status, conf, method, by_name=False, title=""):
+        def add(platform, email, name, status, conf, method, by_name=False, title="", emp=""):
             email = (email or "").lower()
             cc = cargo_check(t.get("cargo"), title)
             dec = decisions.get((mat, platform, email))
@@ -357,6 +371,9 @@ def build_matches(terminations, m365, google, docusign, others, decisions, domai
                 conf, method = AGIR, method + " · confirmado manualmente"
             elif cap and conf == AGIR:
                 conf = REVISAR
+            aviso = (conflito_identidade(t["name"], t.get("email_rh"), email, emp) if by_name else "")                 or (suspeitas or {}).get((platform, email), "")
+            if aviso:
+                conf, method = REVISAR, f"{method} · {aviso}"
             key = (platform, email)
             if key in rows and rows[key]["confidence"] == AGIR:
                 return
@@ -415,7 +432,7 @@ def build_matches(terminations, m365, google, docusign, others, decisions, domai
         def propagate(platform, by_mail, by_first, label, found=False):
             for a, (c, m, bn) in addrs.items():
                 for acc in by_mail.get(a, []):
-                    add(platform, acc["email"], acc.get("label") or acc["name"], acc.get("status", "ativa"), c, m, by_name=bn, title=acc.get("job_title", ""))
+                    add(platform, acc["email"], acc.get("label") or acc["name"], acc.get("status", "ativa"), c, m, by_name=bn, title=acc.get("job_title", ""), emp=acc.get("employee_id", ""))
                     found = True
             if found or not by_first:
                 return
@@ -426,11 +443,11 @@ def build_matches(terminations, m365, google, docusign, others, decisions, domai
             if exatos:
                 tag = "" if len(exatos) == 1 else f" ({len(exatos)} contas, ambíguo)"
                 for a in exatos:
-                    add(platform, a["email"], a.get("label") or a["name"], a.get("status", "ativa"), REVISAR, f"Nome igual no {label}{tag}", by_name=True, title=a.get("job_title", ""))
+                    add(platform, a["email"], a.get("label") or a["name"], a.get("status", "ativa"), REVISAR, f"Nome igual no {label}{tag}", by_name=True, title=a.get("job_title", ""), emp=a.get("employee_id", ""))
             elif len(compat) == 1:
                 a = compat[0]
                 add(platform, a["email"], a.get("label") or a["name"], a.get("status", "ativa"), REVISAR,
-                    f"Nome compatível no {label} (todos os termos constam no nome do RH)", by_name=True, title=a.get("job_title", ""))
+                    f"Nome compatível no {label} (todos os termos constam no nome do RH)", by_name=True, title=a.get("job_title", ""), emp=a.get("employee_id", ""))
 
         g_emp = g_by_emp.get(strip_mat(mat), [])
         for acc in g_emp:

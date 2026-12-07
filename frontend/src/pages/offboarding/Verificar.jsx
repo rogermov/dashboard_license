@@ -90,12 +90,9 @@ export default function Verificar() {
   const pessoaErrada = async (a) => {
     const reativar = !!a.can_reactivate;
     const motivo = window.prompt(
-      `${a.account_email} não é de ${a.person_name}?
-
-O casamento é desfeito de vez (a conta não volta para a lista)`
-      + (reativar ? ' e a conta é REATIVADA.' : '.') + '
-
-Motivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
+      `${a.account_email} não é de ${a.person_name}?\n\nO casamento é desfeito de vez (a conta não volta para a lista)`
+      + (reativar ? ' e a conta é REATIVADA.' : '.')
+      + '\n\nMotivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
     if (motivo === null) return;
     setBusy(a.id);
     try {

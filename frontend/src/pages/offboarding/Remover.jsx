@@ -111,12 +111,8 @@ export default function Remover() {
 
   const pessoaErrada = async (p, a) => {
     const motivo = window.prompt(
-      `${a.email} não é de ${p.name}?
-
-O casamento é desfeito de vez: a conta sai da lista e não volta para esta pessoa. Nada é alterado na conta.`
-      + '
-
-Motivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
+      `${a.email} não é de ${p.name}?\n\nO casamento é desfeito de vez: a conta sai da lista e não volta para esta pessoa. Nada é alterado na conta.`
+      + '\n\nMotivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
     if (motivo === null) return;
     try {
       const r = await api.post('/offboarding/pessoa-errada', { matricula: p.matricula, platform: a.platform, account_email: a.email, motivo });

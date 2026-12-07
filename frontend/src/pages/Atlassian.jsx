@@ -289,7 +289,7 @@ export default function Atlassian() {
                   {remocaoGuiada ? (
                     <ol style={{ margin: 0, paddingLeft: 18 }}>
                       <li>Abra o Bitbucket (botão ao lado) e procure a pessoa pelo nome (botão <em>Copiar</em> na linha).</li>
-                      <li>Clique em <em>Remove</em>. Se a linha mostrar <strong>Colaborador</strong>, a pessoa nem aparece no User directory: o acesso é direto no repositório, remova em cada link da linha (User and group access).</li>
+                      <li>Clique em <em>Remove</em>. Se a linha mostrar <strong>Colaborador</strong>, o acesso é direto no repositório e o <em>Remove</em> pode não tirar (às vezes a pessoa some do User directory e continua com acesso): remova em cada link da linha (User and group access).</li>
                       <li>Volte aqui, marque quem você removeu e clique em <em>Marcar como removidos</em>.</li>
                       <li>O próximo sync confirma: quem saiu vai para "Removidos confirmados"; quem continuar no workspace aparece com aviso.</li>
                     </ol>
@@ -401,9 +401,9 @@ export default function Atlassian() {
                               : u.bb_sem_uso ? <Badge tone="warning"><Clock size={12} />Sem atividade {dias}+ dias</Badge>
                               : <Badge tone="success">Em uso</Badge>}
                             {u.bb_papel === 'collaborator' && (
-                              <div style={{ marginTop: 4 }}><Badge tone="warning" title="Não é membro do workspace (não aparece no User directory): tem permissão dada direto no repositório">Colaborador · acesso só por repositório</Badge></div>
+                              <div style={{ marginTop: 4 }}><Badge tone="warning" title="Não é membro do workspace: o acesso vem de permissão dada direto no repositório">Colaborador · acesso só por repositório</Badge></div>
                             )}
-                            {u.bb_papel === 'collaborator' && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 ? (
+                            {u.bb_papel === 'collaborator' && (u.bb_pendente || u.bb_sem_uso || u.bb_remocao) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 ? (
                               <div className="xs" style={{ marginTop: 4 }}>
                                 <div style={{ color: 'var(--danger)' }}>Para tirar o acesso, remova em cada repositório:</div>
                                 {u.bb_acesso.slice(0, 10).map(a => (

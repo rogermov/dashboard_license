@@ -2146,6 +2146,10 @@ def _atl_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS bitbucket_remocoes (
         account_id TEXT PRIMARY KEY, nome TEXT, email TEXT, marcado_em TEXT DEFAULT CURRENT_TIMESTAMP, marcado_por TEXT,
         confirmado_em TEXT)""")
+    # Última ação conhecida no Bitbucket, sem limite de data (só para informação de quem está parado).
+    # quando NULL = procurado e nada achado; procura de novo depois de BB_HIST_REVISAR_DIAS.
+    conn.execute("""CREATE TABLE IF NOT EXISTS bitbucket_ultima_acao (
+        account_id TEXT PRIMARY KEY, quando TEXT, tipo TEXT, repo TEXT, verificado_em TEXT DEFAULT CURRENT_TIMESTAMP)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS atlassian_sync (
         id INTEGER PRIMARY KEY CHECK (id = 1), synced_at TEXT, total INTEGER, error TEXT)""")
 
@@ -2205,6 +2209,7 @@ def atlassian_sync():
                             if not u["email"] and u["account_id"] in atv.get("emails", {}):
                                 p["email_commit"] = atv["emails"][u["account_id"]][1]
                     bb_msg += f" Uso (commits/PRs) lido em {atv['repos']} repositórios."
+                    bb_msg += _bb_ultima_acao(conn, users)
                 except Exception as e:
                     # Não zera a tela: mantém a última leitura boa de cada pessoa (com a data em que foi lida).
                     ant = {}
@@ -2266,6 +2271,51 @@ def atlassian_sync():
     return {"message": f"Atlassian sincronizado: {len(users)} pessoas, {n} com acesso ativo ao Jira/Confluence.{bb_msg}",
             "total": len(users), "ativos": n, "bitbucket": bb_n}
 
+BB_HIST_REVISAR_DIAS = 30
+
+def _bb_ultima_acao(conn, users) -> str:
+    """Guarda a última ação de cada membro do Bitbucket (vista nos 90 dias) e, para quem está parado e ainda
+    não tem registro, procura o último PR (1 requisição por pessoa) e o último commit antigo (busca limitada)."""
+    _atl_tables(conn)
+    mem = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM bitbucket_ultima_acao")}
+    lim = (datetime.utcnow() - timedelta(days=BB_HIST_REVISAR_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+    def grava(aid, ev):
+        conn.execute("""INSERT INTO bitbucket_ultima_acao (account_id, quando, tipo, repo, verificado_em) VALUES (?,?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(account_id) DO UPDATE SET quando=excluded.quando, tipo=excluded.tipo, repo=excluded.repo,
+            verificado_em=CURRENT_TIMESTAMP""", (aid, *(ev or (None, None, None))))
+    procurar = {}
+    for u in users:
+        p = next((x for x in u["products"] if x["key"] == "bitbucket"), None)
+        if not p or p.get("sem_data"):
+            continue
+        aid = u["account_id"]
+        if p.get("last_active"):
+            if not mem.get(aid) or (mem[aid]["quando"] or "") < p["last_active"]:
+                grava(aid, (p["last_active"], p["acao"]["tipo"], p["acao"]["repo"]))
+        elif not mem.get(aid) or (not mem[aid]["quando"] and (mem[aid]["verificado_em"] or "") < lim):
+            procurar[aid] = [aid, "email:" + (u["email"] or "").lower() if u["email"] else None,
+                             "nome:" + (u["name"] or "").strip().lower() if u["name"] else None]
+    if not procurar:
+        return ""
+    achado, completo = {}, True
+    try:
+        for aid in procurar:
+            pr = atl_api.get_bitbucket_ultimo_pr(aid)
+            if pr:
+                achado[aid] = pr
+    except Exception as e:
+        completo = False
+        print(f"[bitbucket] último PR: {e}")
+    hist, ok = atl_api.get_bitbucket_historico(procurar)
+    completo = completo and ok
+    for aid, ev in hist.items():
+        if aid not in achado or ev[0] > achado[aid][0]:
+            achado[aid] = ev
+    for aid in procurar:
+        if aid in achado or completo:   # busca cortada (limite do Bitbucket): quem faltou é procurado no próximo sync
+            grava(aid, achado.get(aid))
+    return f" Última ação procurada para {len(procurar)} pessoa(s) parada(s): {len(achado)} encontrada(s)."
+
 def _atl_rows(conn) -> list:
     _atl_tables(conn)
     out, ignorar = [], _atl_ignorar()
@@ -2279,6 +2329,7 @@ def _atl_rows(conn) -> list:
             rh[r["e"]] = {"confianca": r["confidence"], "nome_rh": r["person_name"], "desligado_em": r["termination_date"]}
     exc = {(r["account_id"], r["escopo"]): dict(r) for r in conn.execute("SELECT * FROM atlassian_excecoes WHERE ate >= ?", (hoje,))}
     remocao = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM bitbucket_remocoes WHERE confirmado_em IS NULL")}
+    ultima = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM bitbucket_ultima_acao")}
     ult_sync = (conn.execute("SELECT synced_at FROM atlassian_sync WHERE id=1").fetchone() or [None])[0] or ""
     for x in remocao.values():   # o sync depois da marcação ainda viu a pessoa no workspace
         x["ainda_aparece"] = bool(ult_sync) and ult_sync > (x["marcado_em"] or "")
@@ -2308,6 +2359,10 @@ def _atl_rows(conn) -> list:
         d["fora_da_org"] = d["account_type"] == "bitbucket"
         bbp = next((p for p in d["products"] if p["key"] == "bitbucket"), None)
         d["email_commit"] = (bbp or {}).get("email_commit") if not d["email"] else None
+        # Última ação conhecida (qualquer data): só informação, para quem não tem nada nos 90 dias.
+        ua = ultima.get(d["account_id"]) if bbp else None
+        d["bb_ultima"] = ({"quando": ua["quando"], "tipo": ua["tipo"], "repo": ua["repo"], "dias": _atl_dias(ua["quando"])}
+                          if ua and ua["quando"] else {"procurado": True} if ua else None)
         # Marcado como removido, mas o último sync ainda viu a pessoa no workspace.
         d["bb_remocao"] = remocao.get(d["account_id"]) if d["bitbucket"] else None
         d["bb_sem_uso"] = any(p["key"] == "bitbucket" and p["sem_uso"] for p in d["products"])

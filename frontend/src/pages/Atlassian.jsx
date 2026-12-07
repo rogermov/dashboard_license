@@ -149,7 +149,8 @@ export default function Atlassian() {
   } : {
     Nome: u.name, Email: u.email || (u.email_commit ? `${u.email_commit} (visto em commit)` : '(fora da organizacao)'),
     Situacao: u.bb_remocao ? (u.bb_remocao.ainda_aparece ? 'Marcado como removido, ainda aparece' : 'Marcado como removido, aguardando sync') : u.bb_pendente ? 'Desligado (RH), ainda no Bitbucket' : u.bb_sem_uso ? `Sem atividade ha ${dias}+ dias` : 'Em uso',
-    'Ultima atividade': usoBB(bbProd(u), dias), Acao: TIPO[bbProd(u)?.acao?.tipo] || '', Repositorio: bbProd(u)?.acao?.repo || '',
+    'Ultima atividade': usoBB(bbProd(u), dias),
+    'Ultima vez (qualquer data)': u.bb_ultima?.quando ? `${TIPO[u.bb_ultima.tipo] || u.bb_ultima.tipo} em ${fmtDia(u.bb_ultima.quando)} (${u.bb_ultima.repo || ''})` : '', Acao: TIPO[bbProd(u)?.acao?.tipo] || '', Repositorio: bbProd(u)?.acao?.repo || '',
     [`Atividade ${dias} dias`]: resumoBB(bbProd(u)?.contagem), 'Na Atlassian': u.fora_da_org ? 'fora da org' : u.ativo ? 'ativo' : 'suspenso',
     Permissoes: Array.isArray(u.bb_acesso) ? u.bb_acesso.length : '',
     Excecao: u.excecao_bb ? `ate ${fmtData(u.excecao_bb.ate)}: ${u.excecao_bb.motivo || ''}` : '',
@@ -411,6 +412,12 @@ export default function Atlassian() {
                           </td>
                           <td className={cx('small', p && !p.sem_data && (p.dias === null || p.dias === undefined) && 'muted')}>
                             {p?.acao ? <>{TIPO[p.acao.tipo] || p.acao.tipo} · {usoBB(p, dias)}<div className="xs muted mono">{p.acao.repo}</div></> : usoBB(p, dias)}
+                            {!p?.acao && u.bb_ultima && (u.bb_ultima.quando ? (
+                              <div className="xs" style={{ marginTop: 4, color: 'var(--text)' }} title="Última ação encontrada no Bitbucket, fora da janela de uso (só informação)">
+                                Última vez: {TIPO[u.bb_ultima.tipo] || u.bb_ultima.tipo} {quando(u.bb_ultima.dias)} ({fmtDia(u.bb_ultima.quando)})
+                                <div className="muted mono">{u.bb_ultima.repo}</div>
+                              </div>
+                            ) : <div className="xs muted" style={{ marginTop: 4 }}>nenhum commit ou PR encontrado no histórico recente dos repositórios</div>)}
                           </td>
                           <td className="small">{resumoBB(p?.contagem) || <span className="muted">—</span>}</td>
                           <td className="small">{u.fora_da_org ? <span className="muted">fora da organização</span>

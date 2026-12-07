@@ -2224,6 +2224,17 @@ def atlassian_sync():
                     bb_msg += f" Uso do Bitbucket não lido agora ({str(e)[:120]}); mantida a leitura anterior de {len(ant)} pessoa(s)."
             except Exception as e:
                 bb_msg = f" Bitbucket NÃO sincronizado: {str(e)[:200]}"
+        # Permissões diretas (rede) ANTES de gravar: o banco não fica travado durante as consultas.
+        acesso = {}
+        if bb_n:
+            marcados = {r[0] for r in conn.execute("SELECT account_id FROM bitbucket_remocoes WHERE confirmado_em IS NULL")}
+            for u in users:
+                bbp = next((p for p in u["products"] if p["key"] == "bitbucket"), None)
+                if bbp and (not _atl_ativo(u) or u["account_id"] in marcados or (not bbp.get("sem_data") and not bbp.get("last_active"))):
+                    try:
+                        acesso[u["account_id"]] = atl_api.get_bitbucket_acesso_direto(u["account_id"])
+                    except Exception as e:
+                        print(f"[atlassian] acesso direto {u['account_id']}: {e}")
         conn.execute("DELETE FROM atlassian_users")
         for u in users:
             lasts = [p["last_active"] for p in u["products"] if p.get("last_active")]
@@ -2234,18 +2245,11 @@ def atlassian_sync():
         if bb_n:
             # Candidatos a sair do Bitbucket (sem atividade, fora/suspenso na org ou marcados como removidos):
             # em que repositórios têm acesso DIRETO — é o que faz o "Remove" parecer funcionar e a pessoa continuar.
-            marcados = {r[0] for r in conn.execute("SELECT account_id FROM bitbucket_remocoes WHERE confirmado_em IS NULL")}
             ids_bb = {u["account_id"] for u in users if any(p["key"] == "bitbucket" for p in u["products"])}
             conn.execute("UPDATE bitbucket_remocoes SET confirmado_em=CURRENT_TIMESTAMP WHERE confirmado_em IS NULL AND account_id NOT IN (%s)"
                          % ",".join("?" * len(ids_bb)), tuple(ids_bb))
-            for u in users:
-                bbp = next((p for p in u["products"] if p["key"] == "bitbucket"), None)
-                if bbp and (not _atl_ativo(u) or u["account_id"] in marcados or (not bbp.get("sem_data") and not bbp.get("last_active"))):
-                    try:
-                        conn.execute("UPDATE atlassian_users SET bb_acesso=? WHERE account_id=?",
-                                     (json.dumps(atl_api.get_bitbucket_acesso_direto(u["account_id"])), u["account_id"]))
-                    except Exception as e:
-                        print(f"[atlassian] acesso direto {u['account_id']}: {e}")
+            for aid, ac in acesso.items():
+                conn.execute("UPDATE atlassian_users SET bb_acesso=? WHERE account_id=?", (json.dumps(ac), aid))
         # Offboarding: quem tem acesso HOJE (ativo e com algum produto) entra como plataforma 'jira'.
         conn.execute("DELETE FROM platform_users WHERE platform='jira'")
         if atl_api.bitbucket_configurado() and bb_n:
@@ -2279,10 +2283,15 @@ def _bb_ultima_acao(conn, users) -> str:
     _atl_tables(conn)
     mem = {r["account_id"]: dict(r) for r in conn.execute("SELECT * FROM bitbucket_ultima_acao")}
     lim = (datetime.utcnow() - timedelta(days=BB_HIST_REVISAR_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+    gravar = []
     def grava(aid, ev):
-        conn.execute("""INSERT INTO bitbucket_ultima_acao (account_id, quando, tipo, repo, verificado_em) VALUES (?,?,?,?,CURRENT_TIMESTAMP)
+        gravar.append((aid, ev))
+    def grava_tudo():
+        for aid, ev in gravar:
+            conn.execute("""INSERT INTO bitbucket_ultima_acao (account_id, quando, tipo, repo, verificado_em) VALUES (?,?,?,?,CURRENT_TIMESTAMP)
             ON CONFLICT(account_id) DO UPDATE SET quando=excluded.quando, tipo=excluded.tipo, repo=excluded.repo,
             verificado_em=CURRENT_TIMESTAMP""", (aid, *(ev or (None, None, None))))
+        conn.commit()
     procurar = {}
     for u in users:
         p = next((x for x in u["products"] if x["key"] == "bitbucket"), None)
@@ -2296,6 +2305,7 @@ def _bb_ultima_acao(conn, users) -> str:
             procurar[aid] = [aid, "email:" + (u["email"] or "").lower() if u["email"] else None,
                              "nome:" + (u["name"] or "").strip().lower() if u["name"] else None]
     if not procurar:
+        grava_tudo()
         return ""
     achado, completo = {}, True
     try:
@@ -2314,6 +2324,7 @@ def _bb_ultima_acao(conn, users) -> str:
     for aid in procurar:
         if aid in achado or completo:   # busca cortada (limite do Bitbucket): quem faltou é procurado no próximo sync
             grava(aid, achado.get(aid))
+    grava_tudo()
     return f" Última ação procurada para {len(procurar)} pessoa(s) parada(s): {len(achado)} encontrada(s)."
 
 def _atl_rows(conn) -> list:

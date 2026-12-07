@@ -171,7 +171,15 @@ from datetime import datetime as _dt, timedelta as _td
 
 
 def _bb_get(sess, url):
-    r = sess.get(url if url.startswith("http") else BB_API + url, timeout=TIMEOUT)
+    import time
+    for tentativa in range(3):
+        r = sess.get(url if url.startswith("http") else BB_API + url, timeout=TIMEOUT)
+        if r.status_code != 429:
+            break
+        # Limite de requisições por hora do token: espera um pouco (pico curto); se persistir, o sync usa a última leitura boa.
+        time.sleep(min(int(r.headers.get("Retry-After") or 20), 60))
+    if r.status_code == 429:
+        raise Exception("Bitbucket limitou as requisições (429): limite por hora do token atingido; tente o sync mais tarde.")
     if r.status_code == 403:
         raise Exception("Bitbucket negou a leitura de repositórios (403): o token precisa de read:repository:bitbucket e read:pullrequest:bitbucket.")
     r.raise_for_status()

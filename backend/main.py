@@ -2200,12 +2200,23 @@ def atlassian_sync():
                             # Junta o que veio pela conta, pelo e-mail do commit e pelo nome (cada evento conta uma vez só).
                             ult, acao, cont = atl_api.resumir_atividade(atv, [u["account_id"], "email:" + (u["email"] or "").lower(),
                                                                               "nome:" + (u["name"] or "").strip().lower()])
-                            p.update({"last_active": ult, "sem_data": False, "janela": ATL_SEM_USO_DIAS, "acao": acao, "contagem": cont})
+                            p.update({"last_active": ult, "sem_data": False, "janela": ATL_SEM_USO_DIAS, "acao": acao, "contagem": cont,
+                                      "lido_em": None})
                             if not u["email"] and u["account_id"] in atv.get("emails", {}):
                                 p["email_commit"] = atv["emails"][u["account_id"]][1]
                     bb_msg += f" Uso (commits/PRs) lido em {atv['repos']} repositórios."
                 except Exception as e:
-                    bb_msg += f" Uso do Bitbucket não lido: {str(e)[:150]}"
+                    # Não zera a tela: mantém a última leitura boa de cada pessoa (com a data em que foi lida).
+                    ant = {}
+                    for r in conn.execute("SELECT account_id, products, synced_at FROM atlassian_users"):
+                        bp = next((x for x in json.loads(r["products"] or "[]") if x.get("key") == "bitbucket" and not x.get("sem_data")), None)
+                        if bp:
+                            ant[r["account_id"]] = dict(bp, lido_em=bp.get("lido_em") or r["synced_at"])
+                    for u in users:
+                        for p in u["products"]:
+                            if p["key"] == "bitbucket" and u["account_id"] in ant:
+                                p.update(ant[u["account_id"]])
+                    bb_msg += f" Uso do Bitbucket não lido agora ({str(e)[:120]}); mantida a leitura anterior de {len(ant)} pessoa(s)."
             except Exception as e:
                 bb_msg = f" Bitbucket NÃO sincronizado: {str(e)[:200]}"
         conn.execute("DELETE FROM atlassian_users")

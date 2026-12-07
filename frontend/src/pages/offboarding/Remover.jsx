@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Power, X } from 'lucide-react';
+import { Download, Power, UserX, X } from 'lucide-react';
 import { api } from '../../hooks/api.js';
 import { useOffboarding } from '../../hooks/useOffboarding.jsx';
 import { exportCSV } from '../../lib/csv.js';
@@ -18,18 +18,23 @@ const LANES = [
 const LANE_PREVIEW = 6;
 const key = (mat, a) => `${mat}|${a.platform}|${a.email}`;
 
-function AccountLine({ a }) {
+function AccountLine({ a, onPessoaErrada }) {
   return (
     <div className="acc">
       <PlatformTag platform={a.platform} />
       <span className="acc__email" title={a.email}>{a.email}</span>
       {a.guest && <Badge tone="warning" title="Conta convidada (#EXT#): desativar só tira o acesso à holding; a caixa real fica em outro tenant.">convidado</Badge>}
       {a.ad_local && <Badge tone="danger" title="Sincronizada do AD local: desative no Active Directory.">AD local</Badge>}
+      {onPessoaErrada && (
+        <button type="button" className="btn btn--ghost btn--sm" style={{ marginLeft: 'auto', height: 22, padding: '0 6px' }}
+          title="Esta conta não é da pessoa desligada: desfaz o casamento de vez"
+          onClick={e => { e.stopPropagation(); onPessoaErrada(a); }}><UserX size={12} />Pessoa errada</button>
+      )}
     </div>
   );
 }
 
-function PersonCard({ p, accounts, selectable, selected, onToggle }) {
+function PersonCard({ p, accounts, selectable, selected, onToggle, onPessoaErrada }) {
   const content = (
     <>
       <div className="pcard__top">
@@ -39,7 +44,7 @@ function PersonCard({ p, accounts, selectable, selected, onToggle }) {
         </div>
         {selectable && <input type="checkbox" className="checkbox" checked={selected} onChange={onToggle} onClick={e => e.stopPropagation()} aria-label={`Selecionar ${p.name}`} />}
       </div>
-      <div className="pcard__accounts">{accounts.map(a => <AccountLine key={a.platform + a.email} a={a} />)}</div>
+      <div className="pcard__accounts">{accounts.map(a => <AccountLine key={a.platform + a.email} a={a} onPessoaErrada={onPessoaErrada && (x => onPessoaErrada(p, x))} />)}</div>
     </>
   );
   if (!selectable) return <article className="pcard" style={{ cursor: 'default' }}>{content}</article>;
@@ -103,6 +108,23 @@ export default function Remover() {
     .filter(a => selected.has(key(p.matricula, a)))
     .map(a => ({ matricula: p.matricula, person_name: p.name, platform: a.platform, account_email: a.email }))), [people, selected]);
   const selectedPeople = new Set(selectedItems.map(i => i.matricula)).size;
+
+  const pessoaErrada = async (p, a) => {
+    const motivo = window.prompt(
+      `${a.email} não é de ${p.name}?
+
+O casamento é desfeito de vez: a conta sai da lista e não volta para esta pessoa. Nada é alterado na conta.`
+      + '
+
+Motivo (opcional), ex.: "outra pessoa com o mesmo nome, continua trabalhando":', '');
+    if (motivo === null) return;
+    try {
+      const r = await api.post('/offboarding/pessoa-errada', { matricula: p.matricula, platform: a.platform, account_email: a.email, motivo });
+      showToast(r.message || 'Feito.');
+      setSelected(prev => { const n = new Set(prev); n.delete(key(p.matricula, a)); return n; });
+      load(); refresh();
+    } catch (e) { showToast(e.message || 'Erro ao desfazer o casamento.', true); }
+  };
 
   const downloadAdScript = async () => {
     try {
@@ -168,7 +190,7 @@ export default function Remover() {
                   {entries.length === 0 && <div className="small muted" style={{ padding: '8px 4px' }}>Nenhuma conta nesta faixa.</div>}
                   {entries.slice(0, LANE_PREVIEW).map(e => (
                     <PersonCard key={e.p.matricula} p={e.p} accounts={e.accounts} selectable={l.selectable}
-                      selected={isEntrySelected(e)} onToggle={() => toggleKeys(entryKeys(e), !isEntrySelected(e))} />
+                      selected={isEntrySelected(e)} onToggle={() => toggleKeys(entryKeys(e), !isEntrySelected(e))} onPessoaErrada={pessoaErrada} />
                   ))}
                   {entries.length > LANE_PREVIEW && (
                     <button type="button" className="lane__more" onClick={() => { setLaneFilter(l.id); setView('list'); }}>
@@ -214,7 +236,7 @@ export default function Remover() {
                     <tr key={e.p.matricula + laneFilter} className={sel ? 'is-selected' : ''}>
                       <td>{selectable && <input type="checkbox" className="checkbox" checked={sel} onChange={() => toggleKeys(entryKeys(e), !sel)} aria-label={`Selecionar ${e.p.name}`} />}</td>
                       <td><div style={{ fontWeight: 600 }}>{e.p.name}</div><div className="xs muted">{e.p.department} · <span className="mono">{e.p.matricula}</span></div></td>
-                      <td><div className="stack" style={{ gap: 4 }}>{e.accounts.map(a => <AccountLine key={a.platform + a.email} a={a} />)}</div></td>
+                      <td><div className="stack" style={{ gap: 4 }}>{e.accounts.map(a => <AccountLine key={a.platform + a.email} a={a} onPessoaErrada={x => pessoaErrada(e.p, x)} />)}</div></td>
                       <td className="mono small">{fmtDate(e.p.termination_date)}</td>
                     </tr>
                   );

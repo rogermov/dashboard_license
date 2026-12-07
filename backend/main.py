@@ -837,13 +837,16 @@ def google_sync():
                 conn.execute("INSERT INTO platform_users (email, platform, display_name) VALUES (?, ?, ?) ON CONFLICT(email, platform) DO UPDATE SET display_name=excluded.display_name, imported_at=CURRENT_TIMESTAMP", (email, "google", name)); count += 1
 
         conn.commit()
+        revertidas = _reconcile_google_actions(conn)
+        conn.commit()
         try:
             lic_msg = _google_sync_licenses(conn, url)
         except Exception as e:
             print(f"[google] licenças: {e}")
             lic_msg = f" ⚠ Licenças não lidas: {str(e)[:160]}"
         _safe_rebuild_offboarding()
-        return {"message": f"Google Atualizado! {count} injetados.{lic_msg}"}
+        aviso = f" ⚠ {revertidas} conta(s) suspensa(s) pelo painel foram reativadas no Google (ver Verificar → Alertas)." if revertidas else ""
+        return {"message": f"Google Atualizado! {count} injetados.{lic_msg}{aviso}"}
     except HTTPException:
         raise
     except Exception as e:
@@ -1366,9 +1369,18 @@ def alerts_changes_check():
 def _open_alerts(conn) -> int:
     """Contas que o painel desativou e voltaram a ficar ativas (ainda ativas agora)."""
     try:
-        return conn.execute("""SELECT COUNT(DISTINCT a.account_email) FROM offboarding_actions a
+        n = conn.execute("""SELECT COUNT(DISTINCT a.account_email) FROM offboarding_actions a
             JOIN ms365_users u ON LOWER(u.email)=a.account_email OR LOWER(u.upn)=a.account_email
-            WHERE a.action='revertido' AND u.account_enabled=1""").fetchone()[0]
+            WHERE a.action='revertido' AND a.platform='365' AND u.account_enabled=1""").fetchone()[0]
+        try:
+            n += conn.execute("""SELECT COUNT(DISTINCT a.account_email) FROM offboarding_actions a
+                JOIN google_users g ON LOWER(g.email)=LOWER(a.account_email)
+                WHERE a.action='revertido' AND a.platform='google' AND g.status='active'
+                AND NOT EXISTS (SELECT 1 FROM offboarding_actions p WHERE p.action='pessoa_errada' AND p.id>a.id
+                                AND LOWER(p.account_email)=LOWER(a.account_email))""").fetchone()[0]
+        except sqlite3.OperationalError:
+            pass
+        return n
     except sqlite3.OperationalError:
         return 0
 
@@ -1413,7 +1425,11 @@ def rebuild_offboarding():
                      for r in conn.execute("SELECT matricula, platform, account_email, decision FROM offboarding_decisions")}
         dmap_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "company_domains.json")
         dmap = offboarding.load_domain_map(dmap_path) if os.path.exists(dmap_path) else None
-        matches, people = offboarding.build_matches(terms, m365, google, docusign, others, decisions, dmap)
+        # Reativada fora do painel e com login depois: provável pessoa errada -> volta para Revisar.
+        suspeitas = {(r["platform"], (r["account_email"] or "").lower()): "⚠ reativada fora do painel e com login depois (provável pessoa errada)"
+                     for r in conn.execute("SELECT platform, account_email FROM offboarding_actions WHERE action='revertido' "
+                                           "AND detail LIKE '%provável pessoa errada%'")}
+        matches, people = offboarding.build_matches(terms, m365, google, docusign, others, decisions, dmap, suspeitas)
         conn.execute("DELETE FROM offboarding_matches")
         conn.executemany("""INSERT INTO offboarding_matches (matricula, person_name, company, termination_date, platform,
             account_email, account_name, account_status, confidence, method, detail, account_title, cargo_check)
@@ -1905,7 +1921,8 @@ def _alertas_resolvidos(conn, rows) -> dict:
             quando = to_brt(later["created_at"]) or ""
             if len(quando) >= 16:
                 quando = f"{quando[8:10]}/{quando[5:7]}/{quando[:4]} {quando[11:16]}"
-            rot = {"licenca": "troca de licença", "desativar": "desativação", "reativar": "reativação"}.get(later["action"], later["action"])
+            rot = {"licenca": "troca de licença", "desativar": "desativação", "reativar": "reativação",
+                   "pessoa_errada": "marcada como pessoa errada"}.get(later["action"], later["action"])
             out[r["id"]] = f"Resolvido depois: {rot} feita em {quando}"
             continue
         if r["action"] in ("desativar", "revertido"):
@@ -1936,6 +1953,8 @@ def offboarding_actions(search: str = "", limit: int = 500):
         undone = {r[0] for r in conn.execute("SELECT CAST(extra AS INTEGER) FROM offboarding_actions "
                                             "WHERE (action='reativar' AND status='ok') OR action='revertido'")}
         resolvido = _alertas_resolvidos(conn, [r for r in rows if r["status"] in ("erro", "alerta")])
+        rejeitados = {(r[0], r[1], (r[2] or "").lower()) for r in conn.execute(
+            "SELECT matricula, platform, account_email FROM offboarding_decisions WHERE decision='rejeitar'")}
     finally:
         conn.close()
     for r in rows:
@@ -1943,7 +1962,55 @@ def offboarding_actions(search: str = "", limit: int = 500):
             r["resolvido"] = resolvido[r["id"]]
         r["can_reactivate"] = (r["status"] == "ok" and r["id"] not in undone and (
             (r["action"] == "desativar" and r["platform"] in ("365", "google", "jira")) or r["action"] in ("downgrade", "licenca")))
+        # "Pessoa errada": casamento com o RH que estava errado (desfaz o match; reativa se ainda estiver suspensa).
+        r["pode_pessoa_errada"] = bool(r["matricula"]) and r["action"] in ("desativar", "revertido") \
+            and r["status"] in ("ok", "alerta") and r["platform"] in ("365", "google", "jira", "docusign") \
+            and (r["matricula"], r["platform"], (r["account_email"] or "").lower()) not in rejeitados
     return rows
+
+class PessoaErradaRequest(BaseModel):
+    matricula: str
+    platform: str
+    account_email: str
+    motivo: str = ""
+    reativar: bool = False      # a conta ainda está desativada/suspensa pelo painel: desfaz também
+
+@app.post("/offboarding/pessoa-errada")
+def offboarding_pessoa_errada(req: PessoaErradaRequest, request: Request):
+    """O painel casou a conta com a pessoa errada do RH: desfaz o casamento de vez (decisão 'rejeitar'),
+    registra no Histórico com o motivo e, se pedido, reativa a conta que o painel tinha desativado."""
+    email = req.account_email.strip().lower()
+    motivo = req.motivo.strip()[:300]
+    actor = _actor(request)
+    conn = get_db()
+    try:
+        h = conn.execute("SELECT name FROM hr_terminations WHERE matricula=?", (req.matricula,)).fetchone()
+        if not h:
+            raise HTTPException(status_code=404, detail="Matrícula não encontrada nos desligados do RH.")
+        conn.execute("""INSERT INTO offboarding_decisions (matricula, platform, account_email, decision, decided_by)
+            VALUES (?,?,?,'rejeitar',?) ON CONFLICT(matricula, platform, account_email) DO UPDATE SET decision='rejeitar',
+            decided_by=excluded.decided_by, decided_at=CURRENT_TIMESTAMP""", (req.matricula, req.platform, email, actor))
+        conn.execute("""INSERT INTO offboarding_actions (matricula, person_name, platform, account_email, action,
+            status, detail, extra, actor) VALUES (?,?,?,?,'pessoa_errada','ok',?,NULL,?)""",
+            (req.matricula, h["name"], req.platform, email,
+             "Não é a pessoa desligada: casamento desfeito" + (f". Motivo: {motivo}" if motivo else ""), actor))
+        pend = None
+        if req.reativar:
+            pend = conn.execute(f"""SELECT a.id FROM offboarding_actions a WHERE a.action='desativar' AND a.status='ok'
+                AND a.platform=? AND LOWER(a.account_email)=? AND NOT EXISTS ({_UNDONE_SQL}) ORDER BY a.id DESC LIMIT 1""",
+                (req.platform, email)).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    msg = "Casamento desfeito: a conta não volta mais para a lista desta pessoa."
+    if pend:
+        try:
+            msg += " " + offboarding_reactivate(ReactivateRequest(action_id=pend["id"]), request)["message"] + "."
+        except HTTPException as e:
+            msg += f" Não consegui reativar: {e.detail}"
+    else:
+        _safe_rebuild_offboarding()
+    return {"message": msg}
 
 class ReactivateRequest(BaseModel):
     action_id: int
@@ -2020,6 +2087,30 @@ def offboarding_reactivate(req: ReactivateRequest, request: Request):
     _safe_rebuild_offboarding()
     return {"message": det}
 
+
+def _reconcile_google_actions(conn) -> int:
+    """Depois do sync do Google: conta que o painel suspendeu e alguém reativou fora do painel vira alerta.
+    Se a pessoa entrou depois da suspensão, o alerta diz 'provável pessoa errada' (e o match volta para Revisar)."""
+    try:
+        rows = conn.execute(f"""SELECT a.*, g.last_login FROM offboarding_actions a
+            JOIN google_users g ON LOWER(g.email)=LOWER(a.account_email)
+            WHERE a.platform='google' AND a.action='desativar' AND a.status='ok' AND g.status='active'
+            AND NOT EXISTS ({_UNDONE_SQL})
+            AND NOT EXISTS (SELECT 1 FROM offboarding_actions b WHERE b.platform='google' AND b.action='desativar'
+                            AND b.status='ok' AND b.id>a.id AND LOWER(b.account_email)=LOWER(a.account_email))""").fetchall()
+    except sqlite3.OperationalError:
+        return 0
+    for a in rows:
+        ll = (a["last_login"] or "")[:19].replace("T", " ")
+        det = "Voltou a ficar ATIVA no Google após a suspensão pelo painel (alguém reativou no Admin do Google)"
+        if ll and ll > (a["created_at"] or ""):
+            det += f"; houve login em {ll[8:10]}/{ll[5:7]} depois disso: provável pessoa errada. Use \"Pessoa errada\" se não for quem saiu"
+        else:
+            det += "; verifique quem reativou e por quê"
+        conn.execute("""INSERT INTO offboarding_actions (matricula, person_name, platform, account_email, action,
+            status, detail, extra, actor) VALUES (?,?,?,?,'revertido','alerta',?,?,'sync')""",
+            (a["matricula"], a["person_name"], "google", a["account_email"], det, str(a["id"])))
+    return len(rows)
 
 # Desfeito = reativado pelo painel OU revertido por sincronização externa (AD local).
 _UNDONE_SQL = ("SELECT 1 FROM offboarding_actions r WHERE r.extra=CAST(a.id AS TEXT) AND "

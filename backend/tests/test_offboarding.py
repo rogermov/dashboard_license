@@ -199,3 +199,33 @@ def test_candidato_por_nome_marca_cargo_diferente():
     g = gacc("maria.souza@x.com", "Maria Souza"); g["job_title"] = "Gerente Financeira"
     matches, _ = run([t], google=[g])
     assert matches[0]["cargo_check"] == "diferente" and "cargo diferente" in matches[0]["method"]
+
+
+# ─── Sinais de pessoa errada: voltam para Revisar mesmo com confirmação manual ───
+
+def test_rh_informou_outro_email_no_mesmo_dominio_vai_para_revisao():
+    t = term("7", "SAMIRA VIEIRA SANTOS DA SILVA", email_rh="samira.vieira@triviatrens.com.br")
+    g = gacc("samira.silva@triviatrens.com.br", "Samira Santos Silva")
+    matches, people = run([t], google=[g], decisions={("7", "google", "samira.silva@triviatrens.com.br"): "confirmar"})
+    assert matches[0]["confidence"] == "revisar" and "outro e-mail" in matches[0]["method"]
+    assert people["7"][0] == "revisar"
+
+
+def test_employee_id_com_outro_nome_vai_para_revisao():
+    g = dict(gacc("claudemir.alves@piracicabana.com.br", "Claudemir Alves"), employee_id="Claudemir Pereira Alves")
+    matches, _ = run([term("8", "CLAUDEMIR ALVES")], google=[g],
+                     decisions={("8", "google", "claudemir.alves@piracicabana.com.br"): "confirmar"})
+    assert matches[0]["confidence"] == "revisar" and "Employee ID" in matches[0]["method"]
+
+
+def test_employee_id_compativel_nao_gera_aviso():
+    g = dict(gacc("ana.lima@x.com", "Ana Lima"), employee_id="Ana Lima")
+    matches, _ = run([term("3", "ANA MARIA LIMA")], google=[g], decisions={("3", "google", "ana.lima@x.com"): "confirmar"})
+    assert matches[0]["confidence"] == "agir"
+
+
+def test_suspeita_reativada_com_login_volta_para_revisao():
+    g = gacc("thiago.hsilva@piracicabana.com.br", "Thiago Silva")
+    matches, _ = ob.build_matches([term("5", "THIAGO SILVA")], [], [g], [], [], {("5", "google", "thiago.hsilva@piracicabana.com.br"): "confirmar"},
+                                  None, {("google", "thiago.hsilva@piracicabana.com.br"): "⚠ provável pessoa errada"})
+    assert matches[0]["confidence"] == "revisar" and "pessoa errada" in matches[0]["method"]

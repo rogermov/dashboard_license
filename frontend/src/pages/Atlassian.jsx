@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Download, Search, Clock, PauseCircle, ExternalLink } from 'lucide-react';
+import { RefreshCw, Download, Search, Clock, PauseCircle, ExternalLink, Copy, CheckCircle2, ListChecks } from 'lucide-react';
 import { api } from '../hooks/api.js';
 import { exportCSV } from '../lib/csv.js';
 import { Badge, Notice, Segmented, Skeleton, Spinner, cx } from '../components/ui.jsx';
@@ -12,7 +12,10 @@ import { Badge, Notice, Segmented, Skeleton, Spinner, cx } from '../components/u
 const fmtDia = iso => (iso ? new Date(iso).toLocaleDateString('pt-BR') : 'nunca');
 const quando = d => (d === null || d === undefined ? 'nunca usou' : d === 0 ? 'hoje' : d === 1 ? 'ontem' : `há ${d} dias`);
 const fmtData = iso => (iso ? iso.split('-').reverse().join('/') : '');
-const MAX = 25;
+const MAX = 25;      // suspensões por vez no Jira/Confluence
+const MAX_BB = 100;  // marcações de remoção por vez no Bitbucket
+const emailDe = u => u.email || u.email_commit || '';
+const candidatoBB = u => (u.bb_pendente || u.bb_sem_uso) && !u.ignorado_bb;
 
 const atlProds = u => u.products.filter(p => p.key !== 'bitbucket');
 const bbProd = u => u.products.find(p => p.key === 'bitbucket');
@@ -25,7 +28,7 @@ const resumoBB = c => (!c ? '' : [[c.commits, 'commit', 'commits'], [c.prs, 'PR 
 
 const FILTROS = {
   atl: [['ativos', 'Com acesso ativo'], ['sem_uso', 'Sem uso'], ['suspensos', 'Suspensos'], ['excecoes', 'Exceções com prazo'], ['todos', 'Todos']],
-  bb: [['membros', 'Todos os membros'], ['sem_uso', 'Sem atividade'], ['pendentes', 'Desligados (RH)'], ['jira_suspenso', 'Jira suspenso'], ['fora_da_org', 'Fora da organização'], ['excecoes', 'Exceções com prazo']],
+  bb: [['remover', 'Remoção guiada'], ['membros', 'Todos os membros'], ['sem_uso', 'Sem atividade'], ['pendentes', 'Desligados (RH)'], ['jira_suspenso', 'Jira suspenso'], ['fora_da_org', 'Fora da organização'], ['excecoes', 'Exceções com prazo']],
 };
 
 export default function Atlassian() {
@@ -77,6 +80,7 @@ export default function Atlassian() {
       if (produto && !u.products.some(p => p.key === produto)) return false;
     } else {
       if (!u.bitbucket) return false;
+      if (situacao === 'remover' && !(candidatoBB(u) || u.bb_remocao)) return false;
       if (situacao === 'sem_uso' && !(u.bb_sem_uso && !u.bb_pendente)) return false;
       if (situacao === 'pendentes' && !u.bb_pendente) return false;
       if (situacao === 'jira_suspenso' && !u.atl_suspenso) return false;
@@ -84,18 +88,20 @@ export default function Atlassian() {
       if (situacao === 'excecoes' && !u.excecao_bb) return false;
     }
     const q = busca.trim().toLowerCase();
-    return !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').includes(q);
+    return !q || (u.name || '').toLowerCase().includes(q) || emailDe(u).includes(q);
   }), [users, visao, situacao, produto, busca]);
 
-  const selecionaveis = visao === 'atl' ? lista.filter(u => u.pode_suspender) : [];
+  const remocaoGuiada = visao === 'bb' && situacao === 'remover';
+  const lim = visao === 'atl' ? MAX : MAX_BB;
+  const selecionaveis = visao === 'atl' ? lista.filter(u => u.pode_suspender) : remocaoGuiada ? lista.filter(u => !u.bb_remocao) : [];
   const escolhidos = (users || []).filter(u => sel.has(u.account_id));
   const toggle = id => setSel(prev => {
     const n = new Set(prev);
-    if (n.has(id)) n.delete(id); else if (n.size < MAX) n.add(id);
+    if (n.has(id)) n.delete(id); else if (n.size < lim) n.add(id);
     return n;
   });
-  const todosMarcados = selecionaveis.length > 0 && selecionaveis.slice(0, MAX).every(u => sel.has(u.account_id));
-  const marcarTodos = () => setSel(todosMarcados ? new Set() : new Set(selecionaveis.slice(0, MAX).map(u => u.account_id)));
+  const todosMarcados = selecionaveis.length > 0 && selecionaveis.slice(0, lim).every(u => sel.has(u.account_id));
+  const marcarTodos = () => setSel(todosMarcados ? new Set() : new Set(selecionaveis.slice(0, lim).map(u => u.account_id)));
 
   const escopo = visao === 'atl' ? 'atlassian' : 'bitbucket';
   const salvarExcecao = async u => {
@@ -119,14 +125,30 @@ export default function Atlassian() {
     finally { setSuspendendo(false); }
   };
 
+  const [copiado, setCopiado] = useState(null);
+  const copiar = async (u, txt) => {
+    try { await navigator.clipboard.writeText(txt); setCopiado(u.account_id); setTimeout(() => setCopiado(c => (c === u.account_id ? null : c)), 1500); } catch { /* sem clipboard */ }
+  };
+  const marcarRemovidos = async ids => {
+    try {
+      const r = await api.post('/bitbucket/remocoes', { account_ids: ids });
+      setMsg(`${r.marcados} pessoa(s) marcada(s) como removida(s) no Bitbucket. O próximo sync confirma quem saiu mesmo.`);
+      setSel(new Set()); await load();
+    } catch (e) { setError(e.message || 'Falha ao marcar.'); }
+  };
+  const desmarcar = async u => {
+    try { await api.delete(`/bitbucket/remocoes/${encodeURIComponent(u.account_id)}`); await load(); }
+    catch (e) { setError(e.message || 'Falha ao desfazer.'); }
+  };
+
   const exportar = () => exportCSV(lista.map(u => (visao === 'atl' ? {
     Nome: u.name, Email: u.email,
     Situacao: !u.ativo ? 'Suspenso' : u.sem_uso ? `Ativo, sem uso ha ${dias}+ dias` : 'Ativo',
     Produtos: atlProds(u).map(p => `${p.nome} (${fmtDia(p.last_active)})`).join('; '), 'Ultimo uso': fmtDia(ultimo(atlProds(u))),
     Excecao: u.excecao_atl ? `ate ${fmtData(u.excecao_atl.ate)}: ${u.excecao_atl.motivo || ''}` : '',
   } : {
-    Nome: u.name, Email: u.email || '(fora da organizacao)',
-    Situacao: u.bb_pendente ? 'Desligado (RH), ainda no Bitbucket' : u.bb_sem_uso ? `Sem atividade ha ${dias}+ dias` : 'Em uso',
+    Nome: u.name, Email: u.email || (u.email_commit ? `${u.email_commit} (visto em commit)` : '(fora da organizacao)'),
+    Situacao: u.bb_remocao ? (u.bb_remocao.ainda_aparece ? 'Marcado como removido, ainda aparece' : 'Marcado como removido, aguardando sync') : u.bb_pendente ? 'Desligado (RH), ainda no Bitbucket' : u.bb_sem_uso ? `Sem atividade ha ${dias}+ dias` : 'Em uso',
     'Ultima atividade': usoBB(bbProd(u), dias), Acao: TIPO[bbProd(u)?.acao?.tipo] || '', Repositorio: bbProd(u)?.acao?.repo || '',
     [`Atividade ${dias} dias`]: resumoBB(bbProd(u)?.contagem), 'Na Atlassian': u.fora_da_org ? 'fora da org' : u.ativo ? 'ativo' : 'suspenso',
     Permissoes: Array.isArray(u.bb_acesso) ? u.bb_acesso.length : '',
@@ -230,6 +252,8 @@ export default function Atlassian() {
             </>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 12 }}>
+              <Card titulo="Para remover" valor={st.bb_remocao?.a_remover ?? 0} icon={<ListChecks size={14} />} cor={st.bb_remocao?.a_remover ? 'var(--danger)' : undefined}
+                nota={`sem atividade ou desligados${st.bb_remocao?.aguardando ? ` · ${st.bb_remocao.aguardando} aguardando confirmação` : ''}`} onClick={() => setSituacao('remover')} />
               <Card titulo="Membros do workspace" valor={bb.membros} nota="com acesso aos repositórios" onClick={() => setSituacao('membros')} />
               <Card titulo={`Sem atividade há ${dias}+ dias`} valor={bb.uso_lido ? bb.sem_uso : '—'} icon={<Clock size={14} />} cor={bb.sem_uso ? 'var(--priority)' : undefined}
                 nota={bb.uso_lido ? 'nenhum commit, PR, revisão ou aprovação' : 'uso ainda não lido'} onClick={() => setSituacao('sem_uso')} />
@@ -257,20 +281,32 @@ export default function Atlassian() {
               <button type="button" className="btn btn--ghost btn--sm" onClick={exportar} disabled={!lista.length}><Download size={14} />CSV</button>
             </div>
 
-            {visao === 'bb' && st.bitbucket_workspace && (situacao === 'pendentes' || situacao === 'sem_uso') && lista.length > 0 && (
+            {visao === 'bb' && st.bitbucket_workspace && (remocaoGuiada || situacao === 'pendentes' || situacao === 'sem_uso') && lista.length > 0 && (
               <div className="row" style={{ padding: 12, gap: 12, flexWrap: 'wrap', justifyContent: 'space-between', background: 'var(--surface-2)', borderBottom: '1px solid var(--line-soft)' }}>
-                <span className="small" style={{ flex: 1, minWidth: 260 }}>
-                  A API do Bitbucket não permite remover membros: remova no Bitbucket (User directory → <em>Remove</em>).
-                  Se a pessoa não sair, tire as permissões dela em User groups → View access e remova de novo. O próximo sync confirma.
-                </span>
+                <div className="small" style={{ flex: 1, minWidth: 260 }}>
+                  {remocaoGuiada ? (
+                    <ol style={{ margin: 0, paddingLeft: 18 }}>
+                      <li>Abra o Bitbucket (botão ao lado) e procure a pessoa pelo nome (botão <em>Copiar</em> na linha).</li>
+                      <li>Clique em <em>Remove</em>. Se a linha avisar "tem permissão em N repositório(s)", tire essas permissões antes (User groups → View access).</li>
+                      <li>Volte aqui, marque quem você removeu e clique em <em>Marcar como removidos</em>.</li>
+                      <li>O próximo sync confirma: quem saiu vai para "Removidos confirmados"; quem continuar no workspace aparece com aviso.</li>
+                    </ol>
+                  ) : <>A API do Bitbucket não permite remover membros: use a <strong>Remoção guiada</strong> para não perder o controle de quem já saiu.</>}
+                </div>
                 <a className="btn btn--danger btn--sm" href={`https://bitbucket.org/${encodeURIComponent(st.bitbucket_workspace)}/workspace/settings/user-directory`}
-                  target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Abrir Bitbucket para remover</a>
+                  target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Abrir Bitbucket</a>
               </div>
             )}
 
             {sel.size > 0 && (
               <div className="row" style={{ padding: 12, gap: 8, flexWrap: 'wrap', background: 'var(--surface-2)', borderBottom: '1px solid var(--line-soft)' }}>
-                {!confirmar ? (
+                {visao === 'bb' ? (
+                  <>
+                    <span className="small"><strong>{sel.size}</strong> selecionada(s)</span>
+                    <button type="button" className="btn btn--primary btn--sm" onClick={() => marcarRemovidos([...sel])}><CheckCircle2 size={14} />Marcar como removidos no Bitbucket</button>
+                    <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSel(new Set())}>Limpar</button>
+                  </>
+                ) : !confirmar ? (
                   <>
                     <span className="small"><strong>{sel.size}</strong> selecionada(s){sel.size >= MAX ? ` (máximo ${MAX} por vez)` : ''}</span>
                     <button type="button" className="btn btn--danger btn--sm" onClick={() => setConfirmar(true)}><PauseCircle size={14} />Suspender no Jira/Confluence</button>
@@ -327,28 +363,51 @@ export default function Atlassian() {
                 </table>
               ) : (
                 <table className="table">
-                  <thead><tr><th>Pessoa</th><th>Situação</th><th>Última atividade</th><th>Atividade em {dias} dias</th><th>Na Atlassian</th></tr></thead>
+                  <thead><tr>
+                    {remocaoGuiada && <th style={{ width: 32 }}>
+                      <input type="checkbox" aria-label="Selecionar todos" checked={todosMarcados} onChange={marcarTodos} disabled={!selecionaveis.length} />
+                    </th>}
+                    <th>Pessoa</th><th>Situação</th><th>Última atividade</th><th>Atividade em {dias} dias</th><th>Na Atlassian</th>
+                  </tr></thead>
                   <tbody>
-                    {!users && <tr><td colSpan={5}><Skeleton rows={5} height={36} /></td></tr>}
-                    {users && lista.length === 0 && <tr><td colSpan={5} className="small muted">Ninguém neste filtro.</td></tr>}
+                    {!users && <tr><td colSpan={6}><Skeleton rows={5} height={36} /></td></tr>}
+                    {users && lista.length === 0 && <tr><td colSpan={6} className="small muted">{remocaoGuiada ? 'Ninguém para remover.' : 'Ninguém neste filtro.'}</td></tr>}
                     {lista.map(u => {
                       const p = bbProd(u);
                       return (
                         <tr key={u.account_id}>
-                          <td>{u.name || '—'}<div className="mono xs muted">{u.email || 'e-mail não informado pelo Bitbucket'}</div></td>
+                          {remocaoGuiada && <td>{!u.bb_remocao && (
+                            <input type="checkbox" aria-label={`Selecionar ${u.name || emailDe(u)}`} checked={sel.has(u.account_id)} onChange={() => toggle(u.account_id)} />
+                          )}</td>}
+                          <td>{u.name || '—'}
+                            {remocaoGuiada && u.name && (
+                              <button type="button" className="btn btn--ghost btn--sm" style={{ marginLeft: 6, height: 22, padding: '0 6px' }} onClick={() => copiar(u, u.name)} title="Copiar o nome para buscar no Bitbucket">
+                                {copiado === u.account_id ? <CheckCircle2 size={12} /> : <Copy size={12} />}{copiado === u.account_id ? 'Copiado' : 'Copiar'}
+                              </button>
+                            )}
+                            <div className="mono xs muted">{u.email || (u.email_commit
+                              ? <span title="O Bitbucket não informa o e-mail desta conta; este é o e-mail usado nos commits dela">{u.email_commit} · visto em commit</span>
+                              : 'e-mail não informado pelo Bitbucket')}</div></td>
                           <td>
-                            {u.excecao_bb ? <Badge tone="info" title={u.excecao_bb.motivo || ''}>Exceção até {fmtData(u.excecao_bb.ate)}</Badge>
+                            {u.bb_remocao ? <Badge tone={u.bb_remocao.ainda_aparece ? 'danger' : 'info'}
+                                title={`Marcado em ${fmtDia(u.bb_remocao.marcado_em?.replace(' ', 'T') + 'Z')}${u.bb_remocao.marcado_por ? ` por ${u.bb_remocao.marcado_por}` : ''}`}>
+                                {u.bb_remocao.ainda_aparece ? 'Removido, mas ainda aparece' : 'Removido · aguardando sync'}</Badge>
+                              : u.excecao_bb ? <Badge tone="info" title={u.excecao_bb.motivo || ''}>Exceção até {fmtData(u.excecao_bb.ate)}</Badge>
                               : u.ignorado ? <Badge title="Regra ATLASSIAN_IGNORAR">Ignorado (regra)</Badge>
                               : u.bb_pendente ? <Badge tone="danger" title={u.rh ? `RH: ${u.rh.nome_rh || ''} · desligado em ${fmtData(u.rh.desligado_em)}${u.rh.confianca === 'revisar' ? ' · casamento a revisar' : ''}` : ''}>
                                   Desligado (RH){u.rh?.confianca === 'revisar' ? ' · revisar' : ''}</Badge>
                               : u.bb_sem_uso ? <Badge tone="warning"><Clock size={12} />Sem atividade {dias}+ dias</Badge>
                               : <Badge tone="success">Em uso</Badge>}
-                            {(u.bb_pendente || u.bb_sem_uso) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
+                            {(u.bb_pendente || u.bb_sem_uso || u.bb_remocao) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
                               <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }} title={u.bb_acesso.map(a => `${a.repo} (${a.permissao})`).join('\n')}>
                                 tem permissão em {u.bb_acesso.length} repositório(s)
                               </div>
                             )}
-                            {excecaoUI(u, u.excecao_bb, u.ignorado, u.bb_pendente || u.bb_sem_uso)}
+                            {u.bb_remocao?.ainda_aparece && (
+                              <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }}>o último sync ainda viu a pessoa no workspace: confira as permissões diretas e remova de novo</div>
+                            )}
+                            {u.bb_remocao ? <button type="button" className="btn btn--ghost btn--sm" style={{ marginTop: 4 }} onClick={() => desmarcar(u)}>Desfazer marcação</button>
+                              : excecaoUI(u, u.excecao_bb, u.ignorado, u.bb_pendente || u.bb_sem_uso)}
                           </td>
                           <td className={cx('small', p && !p.sem_data && (p.dias === null || p.dias === undefined) && 'muted')}>
                             {p?.acao ? <>{TIPO[p.acao.tipo] || p.acao.tipo} · {usoBB(p, dias)}<div className="xs muted mono">{p.acao.repo}</div></> : usoBB(p, dias)}
@@ -365,6 +424,27 @@ export default function Atlassian() {
               )}
             </div>
           </div>
+
+          {remocaoGuiada && st.bb_remocao?.confirmadas?.length > 0 && (
+            <div className="card" style={{ padding: 0 }}>
+              <div className="small" style={{ padding: 12, borderBottom: '1px solid var(--line-soft)' }}><strong>Removidos confirmados</strong> <span className="muted">· o sync não encontrou mais no workspace</span></div>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="table">
+                  <thead><tr><th>Pessoa</th><th>Marcado em</th><th>Confirmado em</th><th>Por</th></tr></thead>
+                  <tbody>
+                    {st.bb_remocao.confirmadas.map(r => (
+                      <tr key={r.account_id}>
+                        <td>{r.nome || '—'}<div className="mono xs muted">{r.email}</div></td>
+                        <td className="small mono">{fmtDia(r.marcado_em?.replace(' ', 'T') + 'Z')}</td>
+                        <td className="small mono">{fmtDia(r.confirmado_em?.replace(' ', 'T') + 'Z')}</td>
+                        <td className="small">{r.marcado_por || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

@@ -171,7 +171,15 @@ from datetime import datetime as _dt, timedelta as _td
 
 
 def _bb_get(sess, url):
-    r = sess.get(url if url.startswith("http") else BB_API + url, timeout=TIMEOUT)
+    import time
+    for tentativa in range(3):
+        r = sess.get(url if url.startswith("http") else BB_API + url, timeout=TIMEOUT)
+        if r.status_code != 429:
+            break
+        # Limite de requisições por hora do token: espera um pouco (pico curto); se persistir, o sync usa a última leitura boa.
+        time.sleep(min(int(r.headers.get("Retry-After") or 20), 60))
+    if r.status_code == 429:
+        raise Exception("Bitbucket limitou as requisições (429): limite por hora do token atingido; tente o sync mais tarde.")
     if r.status_code == 403:
         raise Exception("Bitbucket negou a leitura de repositórios (403): o token precisa de read:repository:bitbucket e read:pullrequest:bitbucket.")
     r.raise_for_status()
@@ -189,7 +197,7 @@ def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
     sess.auth = (cfg["email"], cfg["token"])
     sess.headers["Accept"] = "application/json"
     lim = (_dt.utcnow() - _td(days=dias)).strftime("%Y-%m-%dT%H:%M:%S")
-    out = {"chaves": {}, "repos": 0, "janela": dias}
+    out = {"chaves": {}, "repos": 0, "janela": dias, "emails": {}}   # emails: account_id -> e-mail visto no commit mais recente
     def marca(chaves, evid, quando, tipo, repo):
         if not quando or quando[:19] < lim:
             return
@@ -220,6 +228,9 @@ def get_bitbucket_atividade(dias: int, cfg=None) -> dict:
                 m = _re.match(r"\s*(.*?)\s*<([^>]+)>", a.get("raw") or "")
                 marca([aid, m and "email:" + m.group(2).strip().lower(), m and "nome:" + m.group(1).strip().lower()],
                       "c:" + (c.get("hash") or ""), c["date"], "commit", slug)
+                em = m and m.group(2).strip().lower()
+                if aid and em and "@" in em and "noreply" not in em and c["date"] > out["emails"].get(aid, ("",))[0]:
+                    out["emails"][aid] = (c["date"], em)
             url = None if fim else j.get("next")
         url = (base + f'/pullrequests?state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50&q=updated_on>="{lim}"'
                "&fields=next,values.id,values.created_on,values.author.account_id,values.participants.user.account_id,"

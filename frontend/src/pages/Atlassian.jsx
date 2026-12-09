@@ -152,6 +152,7 @@ export default function Atlassian() {
     'Ultima atividade': usoBB(bbProd(u), dias),
     'Ultima vez (qualquer data)': u.bb_ultima?.quando ? `${TIPO[u.bb_ultima.tipo] || u.bb_ultima.tipo} em ${fmtDia(u.bb_ultima.quando)} (${u.bb_ultima.repo || ''})` : '', Acao: TIPO[bbProd(u)?.acao?.tipo] || '', Repositorio: bbProd(u)?.acao?.repo || '',
     [`Atividade ${dias} dias`]: resumoBB(bbProd(u)?.contagem), 'Na Atlassian': u.fora_da_org ? 'fora da org' : u.ativo ? 'ativo' : 'suspenso',
+    Papel: u.bb_papel === 'collaborator' ? 'Colaborador (so repositorio)' : u.bb_papel === 'owner' ? 'Admin' : u.bb_papel ? 'Membro' : '',
     Permissoes: Array.isArray(u.bb_acesso) ? u.bb_acesso.length : '',
     Excecao: u.excecao_bb ? `ate ${fmtData(u.excecao_bb.ate)}: ${u.excecao_bb.motivo || ''}` : '',
   })), visao === 'atl' ? 'atlassian-jira-confluence.csv' : 'bitbucket-membros.csv');
@@ -288,7 +289,7 @@ export default function Atlassian() {
                   {remocaoGuiada ? (
                     <ol style={{ margin: 0, paddingLeft: 18 }}>
                       <li>Abra o Bitbucket (botão ao lado) e procure a pessoa pelo nome (botão <em>Copiar</em> na linha).</li>
-                      <li>Clique em <em>Remove</em>. Se a linha avisar "tem permissão em N repositório(s)", tire essas permissões antes (User groups → View access).</li>
+                      <li>Clique em <em>Remove</em>. Se a linha mostrar <strong>Colaborador</strong>, o acesso é direto no repositório e o <em>Remove</em> pode não tirar (às vezes a pessoa some do User directory e continua com acesso): remova em cada link da linha (User and group access).</li>
                       <li>Volte aqui, marque quem você removeu e clique em <em>Marcar como removidos</em>.</li>
                       <li>O próximo sync confirma: quem saiu vai para "Removidos confirmados"; quem continuar no workspace aparece com aviso.</li>
                     </ol>
@@ -399,13 +400,29 @@ export default function Atlassian() {
                                   Desligado (RH){u.rh?.confianca === 'revisar' ? ' · revisar' : ''}</Badge>
                               : u.bb_sem_uso ? <Badge tone="warning"><Clock size={12} />Sem atividade {dias}+ dias</Badge>
                               : <Badge tone="success">Em uso</Badge>}
-                            {(u.bb_pendente || u.bb_sem_uso || u.bb_remocao) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
-                              <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }} title={u.bb_acesso.map(a => `${a.repo} (${a.permissao})`).join('\n')}>
-                                tem permissão em {u.bb_acesso.length} repositório(s)
+                            {u.bb_papel === 'collaborator' && (
+                              <div style={{ marginTop: 4 }}><Badge tone="warning" title="Não é membro do workspace: o acesso vem de permissão dada direto no repositório">Colaborador · acesso só por repositório</Badge></div>
+                            )}
+                            {u.bb_papel === 'collaborator' && (u.bb_pendente || u.bb_sem_uso || u.bb_remocao) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 ? (
+                              <div className="xs" style={{ marginTop: 4 }}>
+                                <div style={{ color: 'var(--danger)' }}>Para tirar o acesso, remova em cada repositório:</div>
+                                {u.bb_acesso.slice(0, 10).map(a => (
+                                  <div key={a.full_name || a.repo}>
+                                    {a.full_name ? <a href={`https://bitbucket.org/${a.full_name}/admin/permissions`} target="_blank" rel="noopener noreferrer" className="mono">
+                                      <ExternalLink size={11} /> {a.repo}</a> : <span className="mono">{a.repo}</span>} <span className="muted">({a.permissao})</span>
+                                  </div>
+                                ))}
+                                {u.bb_acesso.length > 10 && <div className="muted">+{u.bb_acesso.length - 10} repositório(s)</div>}
+                              </div>
+                            ) : (u.bb_pendente || u.bb_sem_uso || u.bb_remocao) && Array.isArray(u.bb_acesso) && u.bb_acesso.length > 0 && (
+                              <div className="xs muted" style={{ marginTop: 4 }} title={u.bb_acesso.map(a => `${a.repo} (${a.permissao})`).join('\n')}>
+                                acesso a {u.bb_acesso.length} repositório(s)
                               </div>
                             )}
                             {u.bb_remocao?.ainda_aparece && (
-                              <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }}>o último sync ainda viu a pessoa no workspace: confira as permissões diretas e remova de novo</div>
+                              <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }}>{u.bb_papel === 'collaborator'
+                                ? 'saiu do workspace, mas ainda tem acesso direto nos repositórios acima'
+                                : 'o último sync ainda viu a pessoa como membro: confira se a remoção foi salva e remova de novo'}</div>
                             )}
                             {u.bb_remocao ? <button type="button" className="btn btn--ghost btn--sm" style={{ marginTop: 4 }} onClick={() => desmarcar(u)}>Desfazer marcação</button>
                               : excecaoUI(u, u.excecao_bb, u.ignorado, u.bb_pendente || u.bb_sem_uso)}

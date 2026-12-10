@@ -229,3 +229,11 @@ def test_suspeita_reativada_com_login_volta_para_revisao():
     matches, _ = ob.build_matches([term("5", "THIAGO SILVA")], [], [g], [], [], {("5", "google", "thiago.hsilva@piracicabana.com.br"): "confirmar"},
                                   None, {("google", "thiago.hsilva@piracicabana.com.br"): "⚠ provável pessoa errada"})
     assert matches[0]["confidence"] == "revisar" and "pessoa errada" in matches[0]["method"]
+
+
+def test_confirmar_vendo_o_aviso_resolve():
+    t = term("7", "SAMIRA VIEIRA SANTOS DA SILVA", email_rh="samira.vieira@triviatrens.com.br")
+    g = gacc("samira.silva@triviatrens.com.br", "Samira Santos Silva")
+    k = ("7", "google", "samira.silva@triviatrens.com.br")
+    matches, people = ob.build_matches([t], [], [g], [], [], {k: "confirmar"}, None, None, {k})
+    assert matches[0]["confidence"] == "agir" and "outro e-mail" in matches[0]["method"]

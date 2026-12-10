@@ -278,7 +278,7 @@ def conflito_identidade(rh_name, email_rh, email, employee_id=""):
     return ""
 
 
-def build_matches(terminations, m365, google, docusign, others, decisions, domain_map=None, suspeitas=None):
+def build_matches(terminations, m365, google, docusign, others, decisions, domain_map=None, suspeitas=None, vistos=None):
     """
     terminations: hr_terminations (matricula, name, company, termination_date, email_rh,
                   rehire_status, rehire_detail)
@@ -373,7 +373,11 @@ def build_matches(terminations, m365, google, docusign, others, decisions, domai
                 conf = REVISAR
             aviso = (conflito_identidade(t["name"], t.get("email_rh"), email, emp) if by_name else "")                 or (suspeitas or {}).get((platform, email), "")
             if aviso:
-                conf, method = REVISAR, f"{method} · {aviso}"
+                # Confirmação feita JÁ VENDO o aviso (em `vistos`) resolve: o aviso fica só como informação.
+                # Confirmação antiga (de antes dos avisos) volta para Revisar.
+                method = f"{method} · {aviso}"
+                if not (dec == "confirmar" and (mat, platform, email) in (vistos or ())):
+                    conf = REVISAR
             key = (platform, email)
             if key in rows and rows[key]["confidence"] == AGIR:
                 return

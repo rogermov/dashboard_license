@@ -1391,6 +1391,10 @@ def _offboarding_summary(conn):
             "fora_da_gestao": st.get("fora_da_gestao", 0), "alertas": _open_alerts(conn),
             "ultima_importacao": conn.execute("SELECT MAX(imported_at) FROM hr_terminations").fetchone()[0]}
 
+# Início dos avisos de pessoa errada (deploy do #58): confirmações anteriores não viram o aviso.
+AVISOS_PESSOA_ERRADA_DESDE = "2026-12-07 15:15:00"
+
+
 def rebuild_offboarding():
     """Recalcula offboarding_matches a partir dos desligados importados e do estado atual
     de cada sistema. Idempotente; aplica as decisões manuais salvas."""
@@ -1427,9 +1431,16 @@ def rebuild_offboarding():
         dmap = offboarding.load_domain_map(dmap_path) if os.path.exists(dmap_path) else None
         # Reativada fora do painel e com login depois: provável pessoa errada -> volta para Revisar.
         suspeitas = {(r["platform"], (r["account_email"] or "").lower()): "⚠ reativada fora do painel e com login depois (provável pessoa errada)"
-                     for r in conn.execute("SELECT platform, account_email FROM offboarding_actions WHERE action='revertido' "
-                                           "AND detail LIKE '%provável pessoa errada%'")}
-        matches, people = offboarding.build_matches(terms, m365, google, docusign, others, decisions, dmap, suspeitas)
+                     for r in conn.execute("SELECT platform, account_email FROM offboarding_actions a WHERE action='revertido' "
+                                           "AND detail LIKE '%provável pessoa errada%' AND NOT EXISTS (SELECT 1 FROM offboarding_decisions d "
+                                           "WHERE d.platform=a.platform AND LOWER(d.account_email)=LOWER(a.account_email) "
+                                           "AND d.decision='confirmar' AND d.decided_at >= a.created_at)")}
+        # ^ alerta anterior a um "É a pessoa" já foi visto: não força Revisar de novo.
+        # "É a pessoa" clicado depois que os avisos de pessoa errada passaram a existir: quem clicou viu o aviso.
+        vistos = {(r["matricula"], r["platform"], r["account_email"]) for r in conn.execute(
+            "SELECT matricula, platform, account_email FROM offboarding_decisions WHERE decision='confirmar' AND decided_at >= ?",
+            (AVISOS_PESSOA_ERRADA_DESDE,))}
+        matches, people = offboarding.build_matches(terms, m365, google, docusign, others, decisions, dmap, suspeitas, vistos)
         conn.execute("DELETE FROM offboarding_matches")
         conn.executemany("""INSERT INTO offboarding_matches (matricula, person_name, company, termination_date, platform,
             account_email, account_name, account_status, confidence, method, detail, account_title, cargo_check)

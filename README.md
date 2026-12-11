@@ -31,7 +31,7 @@ O painel cruza a lista de desligados do RH com as contas reais de cada sistema (
 O fluxo principal tem quatro etapas:
 
 | Etapa | O que acontece |
-|---|---|
+| --- | --- |
 | **1. Importar** | Importa a planilha de desligados do RH (Google Sheets ou arquivo). |
 | **2. Revisar** | Revisa os casos incertos: contas achadas só pelo nome, cargo diferente do RH ou sinais de pessoa errada (homônimos). Cada caso é confirmado (**É a pessoa**) ou descartado (**Não é**). |
 | **3. Remover** | Desativa as contas confirmadas em lote: suspende no Google, desativa no M365, rebaixa a licença no DocuSign e suspende na Atlassian. Toda ação pode ser desfeita, e o botão **Pessoa errada** desfaz o casamento e reativa a conta. |
@@ -68,7 +68,7 @@ Há uma tela por integração, com a lista de contas, os filtros e a sincroniza�
 
 ## Arquitetura
 
-```
+```text
                 ┌─────────────────────── servidor (Docker Compose) ───────────────────────┐
  navegador ──▶  │  web (nginx)  ──auth_request──▶  api (FastAPI)                         │
                 │  SPA React + proxy /api/          ├── SQLite (volume persistente)       │
@@ -78,7 +78,7 @@ Há uma tela por integração, com a lista de contas, os filtros e a sincroniza�
 ```
 
 | Camada | Tecnologia |
-|---|---|
+| --- | --- |
 | Backend | Python 3, FastAPI, Uvicorn, SQLite, pandas, requests, PyJWT |
 | Frontend | React 18, Vite, Recharts, lucide-react (CSS próprio) |
 | Proxy e autenticação | nginx (`auth_request` em `/auth/check`) |
@@ -93,7 +93,7 @@ A aplicação é **portável**: roda em qualquer servidor Linux com Docker, seja
 Cada integração é independente. Se as variáveis dela ficarem vazias no `.env`, ela fica desligada.
 
 | Sistema | Como conecta | Permissões necessárias |
-|---|---|---|
+| --- | --- | --- |
 | **Microsoft 365** | Microsoft Graph, app registrado no Entra ID (client credentials) | Leitura: `User.Read.All`, `Organization.Read.All`. Para desativar contas: `User.EnableDisableAccount.All` e `User.RevokeSessions.All` (permissões de aplicação, com consentimento de admin) |
 | **Google Workspace** | Google Apps Script publicado como Web App ([google_apps_script.gs](google_apps_script.gs)), executado por um admin | Admin SDK (Directory) e, para troca de licença, Enterprise License Manager |
 | **DocuSign** | eSignature API e Admin API, via JWT Grant | `signature impersonation` e, para ler licenças, `organization_read user_read account_read` |
@@ -110,7 +110,7 @@ Use sempre o **menor escopo** que atende ao que você vai ligar. Por exemplo, se
 A aplicação é leve: uso interno, poucos usuários simultâneos e um banco de dezenas de MB. O que pesa são os **picos durante a sincronização**, quando milhares de contas são lidas e cruzadas, e o **build das imagens Docker**, quando é feito no próprio servidor.
 
 | Perfil | CPU | RAM | Disco | Observação |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | Mínimo (testes) | 1–2 vCPU | 1 GB + **2 GB de swap** | 20 GB | Funciona, mas sem folga: picos de sync ou um build podem estourar a memória. |
 | **Recomendado (produção)** | **2 vCPU** | **2 GB** (+ 1–2 GB de swap) | **20–30 GB SSD** | Folga para sync, build e atualizações do sistema. |
 | Organizações grandes (dezenas de milhares de contas) | 2–4 vCPU | 4 GB | 30–50 GB | Sync mais pesado e histórico maior. |
@@ -118,7 +118,7 @@ A aplicação é leve: uso interno, poucos usuários simultâneos e um banco de 
 Referências em nuvem para o perfil recomendado:
 
 | Provedor | Instância |
-|---|---|
+| --- | --- |
 | AWS | `t3.small` ou `t4g.small` |
 | Azure | `B2s` |
 | GCP | `e2-small` |
@@ -138,7 +138,7 @@ cp .env.example .env
 O [.env.example](.env.example) explica cada variável. Os grupos são:
 
 | Grupo | Variáveis |
-|---|---|
+| --- | --- |
 | DocuSign | `DS_INTEGRATION_KEY`, `DS_USER_ID`, `DS_RSA_KEY_PATH`, `DS_ACCOUNT_ID_n`, `DS_ACCOUNT_NAME_n`, `DS_BASE_URI_n` |
 | Microsoft 365 | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_TENANT_NAME`, `MS_EXTRA_TENANTS` (e `MS_<CHAVE>_*` por tenant extra) |
 | Google | `GOOGLE_APPS_SCRIPT_URL`, `GOOGLE_APPS_SCRIPT_TOKEN`, `GOOGLE_TROCAR_LICENCA_AO_DESLIGAR`, `GOOGLE_LICENCA_DESLIGADO` |
@@ -203,7 +203,7 @@ docker compose -f docker-compose.aws.yml up -d --build   # perfil de produção 
 Rotinas recomendadas, que podem ser agendadas via cron ou pelo agendador do provedor:
 
 | Rotina | Script de referência | O que faz |
-|---|---|---|
+| --- | --- | --- |
 | Sync diário | [infra/aws/daily_sync.sh](infra/aws/daily_sync.sh) | Sincroniza todas as integrações. Depois checa limites de licença e movimentações e avisa no Google Chat. |
 | Backup diário | [infra/aws/backup_to_s3.sh.tpl](infra/aws/backup_to_s3.sh.tpl) | Copia o banco SQLite para um armazenamento externo. O exemplo usa S3, mas pode ser adaptado. |
 
@@ -236,7 +236,7 @@ Para AWS, [infra/aws/](infra/aws/) traz o exemplo completo em Terraform, com ins
 
 ## Estrutura do repositório
 
-```
+```text
 ├── backend/
 │   ├── main.py                    # API: rotas, sync das integrações, offboarding, alertas
 │   ├── offboarding.py             # motor de casamento RH x contas (testado)

@@ -1371,13 +1371,15 @@ def _open_alerts(conn) -> int:
     try:
         n = conn.execute("""SELECT COUNT(DISTINCT a.account_email) FROM offboarding_actions a
             JOIN ms365_users u ON LOWER(u.email)=a.account_email OR LOWER(u.upn)=a.account_email
-            WHERE a.action='revertido' AND a.platform='365' AND u.account_enabled=1""").fetchone()[0]
+            WHERE a.action='revertido' AND a.platform='365' AND u.account_enabled=1 AND NOT EXISTS (SELECT 1 FROM offboarding_decisions d WHERE d.decision='rejeitar' AND d.matricula=a.matricula
+                                AND d.platform=a.platform AND LOWER(d.account_email)=LOWER(a.account_email))""").fetchone()[0]
         try:
             n += conn.execute("""SELECT COUNT(DISTINCT a.account_email) FROM offboarding_actions a
                 JOIN google_users g ON LOWER(g.email)=LOWER(a.account_email)
                 WHERE a.action='revertido' AND a.platform='google' AND g.status='active'
                 AND NOT EXISTS (SELECT 1 FROM offboarding_actions p WHERE p.action='pessoa_errada' AND p.id>a.id
-                                AND LOWER(p.account_email)=LOWER(a.account_email))""").fetchone()[0]
+                                AND LOWER(p.account_email)=LOWER(a.account_email)) AND NOT EXISTS (SELECT 1 FROM offboarding_decisions d WHERE d.decision='rejeitar' AND d.matricula=a.matricula
+                                AND d.platform=a.platform AND LOWER(d.account_email)=LOWER(a.account_email))""").fetchone()[0]
         except sqlite3.OperationalError:
             pass
         return n
@@ -1936,6 +1938,16 @@ def _alertas_resolvidos(conn, rows) -> dict:
                    "pessoa_errada": "marcada como pessoa errada"}.get(later["action"], later["action"])
             out[r["id"]] = f"Resolvido depois: {rot} feita em {quando}"
             continue
+        # Conta marcada como "Não é a pessoa" (em Revisar ou Pessoa errada): ficar ativa é o certo.
+        if r["action"] in ("desativar", "revertido") and r["matricula"]:
+            d = conn.execute("SELECT decided_at FROM offboarding_decisions WHERE matricula=? AND platform=? AND LOWER(account_email)=? "
+                             "AND decision='rejeitar'", (r["matricula"], r["platform"], em)).fetchone()
+            if d:
+                quando = to_brt(d["decided_at"]) or ""
+                if len(quando) >= 16:
+                    quando = f"{quando[8:10]}/{quando[5:7]}/{quando[:4]} {quando[11:16]}"
+                out[r["id"]] = f"Resolvido: marcada como não é a pessoa em {quando} (a conta é de outra pessoa e segue ativa)"
+                continue
         if r["action"] in ("desativar", "revertido"):
             if r["platform"] == "365":
                 u = conn.execute("SELECT account_enabled FROM ms365_users WHERE LOWER(email)=? OR LOWER(upn)=?", (em, em)).fetchone()

@@ -2262,7 +2262,7 @@ def _atl_tables(conn):
         confirmado_em TEXT)""")
     # Histórico: as permissões que a pessoa tinha ANTES de sair (o Bitbucket não guarda isso).
     rcols = {r[1] for r in conn.execute("PRAGMA table_info(bitbucket_remocoes)")}
-    for col in ("permissoes", "papel", "permissoes_lidas_em"):
+    for col in ("permissoes", "papel", "permissoes_lidas_em", "evidencia"):
         if col not in rcols:
             conn.execute(f"ALTER TABLE bitbucket_remocoes ADD COLUMN {col} TEXT")
     # Última ação conhecida no Bitbucket, sem limite de data (só para informação de quem está parado).
@@ -2341,6 +2341,10 @@ def atlassian_sync():
                                 p["email_commit"] = atv["emails"][u["account_id"]][1]
                     bb_msg += f" Uso (commits/PRs) lido em {atv['repos']} repositórios."
                     bb_msg += _bb_ultima_acao(conn, users)
+                    try:
+                        bb_msg += _bb_evidencias(conn, users)
+                    except Exception as e:
+                        print(f"[bitbucket] evidências: {e}")
                 except Exception as e:
                     # Não zera a tela: mantém a última leitura boa de cada pessoa (com a data em que foi lida).
                     ant = {}
@@ -2462,6 +2466,40 @@ def _bb_ultima_acao(conn, users) -> str:
     grava_tudo()
     return f" Última ação procurada para {len(procurar)} pessoa(s) parada(s): {len(achado)} encontrada(s)."
 
+def _bb_evidencias(conn, users) -> str:
+    """Último commit e último PR de quem foi marcado como removido (justificativa da remoção). Commits e PRs
+    continuam no Bitbucket depois que a pessoa sai, então funciona também para remoções antigas.
+    Rede primeiro, gravação depois (não trava o banco). Busca incompleta e nada achado: tenta no próximo sync."""
+    alvo = [dict(r) for r in conn.execute("SELECT account_id, nome, email FROM bitbucket_remocoes WHERE evidencia IS NULL LIMIT 40")]
+    if not alvo:
+        return ""
+    por_id = {u["account_id"]: u for u in users}
+    procurar, prs, ok_pr = {}, {}, True
+    for r in alvo:
+        u = por_id.get(r["account_id"]) or {}
+        bbp = next((p for p in u.get("products", []) if p.get("key") == "bitbucket"), {})
+        email = (r["email"] or u.get("email") or bbp.get("email_commit") or "").lower()
+        # Só conta e e-mail (nome não: homônimos dariam o commit de outra pessoa como justificativa).
+        procurar[r["account_id"]] = [r["account_id"], "email:" + email if email else None]
+    try:
+        for aid in procurar:
+            prs[aid] = atl_api.get_bitbucket_ultimo_pr_detalhe(aid)
+    except Exception as e:
+        ok_pr = False
+        print(f"[bitbucket] evidência (PR): {e}")
+    det = {}
+    hist, completo = atl_api.get_bitbucket_historico(procurar, detalhes=det)
+    gravar = []
+    for aid in procurar:
+        commit = dict(det.get(aid) or {}, quando=hist[aid][0], repo=hist[aid][2]) if aid in hist else None
+        if aid not in prs or (not commit and not completo):
+            continue   # leitura cortada: tenta de novo no próximo sync
+        gravar.append((json.dumps({"commit": commit, "pr": prs[aid], "busca_completa": completo}), aid))
+    for ev, aid in gravar:
+        conn.execute("UPDATE bitbucket_remocoes SET evidencia=? WHERE account_id=?", (ev, aid))
+    conn.commit()
+    return f" Último commit/PR registrado para {len(gravar)} removido(s)." if gravar else ""
+
 def _atl_rows(conn) -> list:
     _atl_tables(conn)
     out, ignorar = [], _atl_ignorar()
@@ -2543,7 +2581,8 @@ def _atl_resumo(conn) -> dict:
             "excecoes": sum(1 for u in rows if u["excecao"]),
             "bb_remocao": {"a_remover": sum(1 for u in rows if (u["bb_pendente"] or u["bb_sem_uso"]) and not u["ignorado_bb"] and not u["bb_remocao"]),
                            "aguardando": sum(1 for u in rows if u["bb_remocao"]),
-                           "confirmadas": [dict(dict(r), permissoes=json.loads(r["permissoes"]) if r["permissoes"] else None) for r in conn.execute(
+                           "confirmadas": [dict(dict(r), permissoes=json.loads(r["permissoes"]) if r["permissoes"] else None,
+                                                evidencia=json.loads(r["evidencia"]) if r["evidencia"] else None) for r in conn.execute(
                                "SELECT * FROM bitbucket_remocoes WHERE confirmado_em IS NOT NULL ORDER BY confirmado_em DESC")]},
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
             "erro": sync["error"] if sync else None,

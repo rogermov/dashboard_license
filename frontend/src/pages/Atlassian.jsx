@@ -24,6 +24,24 @@ const usoBB = (p, dias) => (!p || p.sem_data ? 'não lido'
   : p.dias === null || p.dias === undefined ? `nenhuma em ${p.janela || dias}+ dias` : quando(p.dias));
 const TIPO = { commit: 'Commit', pr: 'Abriu PR', revisao: 'Revisou PR', aprovacao: 'Aprovou PR' };
 const PERM = { admin: 'admin', write: 'escrita', read: 'leitura' };
+const ESTADO_PR = { OPEN: 'aberto', MERGED: 'mesclado', DECLINED: 'recusado', SUPERSEDED: 'substituído' };
+const diasDesde = iso => (iso ? Math.floor((Date.now() - new Date(iso)) / 86400000) : null);
+// Último commit e último PR de quem foi removido: a justificativa ("parado há X dias, último trabalho foi este").
+function Evidencia({ ev }) {
+  if (!ev) return <span className="xs muted">procurando no próximo sync</span>;
+  const { commit: c, pr } = ev;
+  if (!c && !pr) return <span className="xs muted">nenhum commit ou PR encontrado{ev.busca_completa ? '' : ' (busca parcial)'}</span>;
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      {c && <div><strong>Commit</strong> {fmtDia(c.quando)} <span className="muted">({diasDesde(c.quando)} dias)</span> · <span className="mono">{c.repo}</span>
+        {c.link && <> · <a href={c.link} target="_blank" rel="noopener noreferrer" className="mono">{(c.hash || '').slice(0, 7)} <ExternalLink size={11} /></a></>}
+        {c.mensagem && <div className="xs muted">“{c.mensagem}”</div>}</div>}
+      {pr && <div><strong>PR #{pr.id}</strong> {fmtDia(pr.quando)} <span className="muted">({diasDesde(pr.quando)} dias · {ESTADO_PR[pr.estado] || pr.estado})</span> · <span className="mono">{pr.repo}</span>
+        {pr.link && <> · <a href={pr.link} target="_blank" rel="noopener noreferrer">abrir <ExternalLink size={11} /></a></>}
+        {pr.titulo && <div className="xs muted">“{pr.titulo}”</div>}</div>}
+    </div>
+  );
+}
 const resumoPerm = ps => ['admin', 'write', 'read'].map(k => [k, ps.filter(a => a.permissao === k).length])
   .filter(([, n]) => n).map(([k, n]) => `${PERM[k]} ${n}`).join(', ');
 const resumoBB = c => (!c ? '' : [[c.commits, 'commit', 'commits'], [c.prs, 'PR aberto', 'PRs abertos'], [c.revisoes, 'revisão', 'revisões'], [c.aprovacoes, 'aprovação', 'aprovações']]
@@ -148,7 +166,11 @@ export default function Atlassian() {
   const exportarHistorico = () => exportCSV((st.bb_remocao?.confirmadas || []).flatMap(r => {
     const base = { Pessoa: r.nome || '', Email: r.email || '', 'Marcado em': fmtDia(r.marcado_em?.replace(' ', 'T') + 'Z'),
       'Confirmado em': fmtDia(r.confirmado_em?.replace(' ', 'T') + 'Z'), Por: r.marcado_por || '',
-      Papel: r.papel === 'collaborator' ? 'Colaborador' : r.papel === 'owner' ? 'Admin' : r.papel ? 'Membro' : '' };
+      Papel: r.papel === 'collaborator' ? 'Colaborador' : r.papel === 'owner' ? 'Admin' : r.papel ? 'Membro' : '',
+      'Ultimo commit': r.evidencia?.commit ? fmtDia(r.evidencia.commit.quando) : '', 'Commit repositorio': r.evidencia?.commit?.repo || '',
+      'Commit mensagem': r.evidencia?.commit?.mensagem || '', 'Commit link': r.evidencia?.commit?.link || '',
+      'Ultimo PR': r.evidencia?.pr ? fmtDia(r.evidencia.pr.quando) : '', 'PR numero': r.evidencia?.pr?.id || '', 'PR repositorio': r.evidencia?.pr?.repo || '',
+      'PR titulo': r.evidencia?.pr?.titulo || '', 'PR estado': ESTADO_PR[r.evidencia?.pr?.estado] || '', 'PR link': r.evidencia?.pr?.link || '' };
     return r.permissoes?.length ? r.permissoes.map(a => ({ ...base, Repositorio: a.full_name || a.repo, Permissao: PERM[a.permissao] || a.permissao }))
       : [{ ...base, Repositorio: '(nao registrado)', Permissao: '' }];
   }), `bitbucket-removidos-${new Date().toISOString().slice(0, 10)}.csv`);
@@ -464,16 +486,17 @@ export default function Atlassian() {
           {remocaoGuiada && st.bb_remocao?.confirmadas?.length > 0 && (
             <div className="card" style={{ padding: 0 }}>
               <div className="row" style={{ padding: 12, borderBottom: '1px solid var(--line-soft)', justifyContent: 'space-between' }}>
-                <div className="small"><strong>Removidos confirmados</strong> <span className="muted">· o sync não encontrou mais no workspace · histórico com as permissões que tinham</span></div>
+                <div className="small"><strong>Removidos confirmados</strong> <span className="muted">· o sync não encontrou mais no workspace · histórico com a última atividade e as permissões que tinham</span></div>
                 <button type="button" className="btn btn--ghost btn--sm" onClick={exportarHistorico}><Download size={14} />Exportar histórico</button>
               </div>
               <div style={{ overflowX: 'auto' }}>
                 <table className="table">
-                  <thead><tr><th>Pessoa</th><th>Permissões que tinha</th><th>Marcado em</th><th>Confirmado em</th><th>Por</th></tr></thead>
+                  <thead><tr><th>Pessoa</th><th>Última atividade (justificativa)</th><th>Permissões que tinha</th><th>Marcado em</th><th>Confirmado em</th><th>Por</th></tr></thead>
                   <tbody>
                     {st.bb_remocao.confirmadas.map(r => (
                       <tr key={r.account_id}>
                         <td>{r.nome || '—'}<div className="mono xs muted">{r.email}</div></td>
+                        <td className="small" style={{ maxWidth: 380 }}><Evidencia ev={r.evidencia} /></td>
                         <td className="small" style={{ maxWidth: 360 }}>{r.permissoes?.length ? (
                           <details>
                             <summary style={{ cursor: 'pointer' }}>{r.permissoes.length} repositório(s) · {resumoPerm(r.permissoes)}</summary>

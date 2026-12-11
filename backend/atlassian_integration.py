@@ -259,12 +259,29 @@ def get_bitbucket_ultimo_pr(account_id: str, cfg=None):
     return (v["created_on"], "pr", ((v.get("destination") or {}).get("repository") or {}).get("slug")) if v else None
 
 
-def get_bitbucket_historico(procurar: dict, max_paginas: int = 3, max_req: int = 400, cfg=None) -> dict:
+def get_bitbucket_ultimo_pr_detalhe(account_id: str, cfg=None):
+    """Último PR aberto pela pessoa no workspace (qualquer data), com número, título, estado e link -> dict ou None."""
+    cfg = cfg or bitbucket_config()
+    sess = requests.Session()
+    sess.auth = (cfg["email"], cfg["token"])
+    j = _bb_get(sess, f"/workspaces/{cfg['workspace']}/pullrequests/{account_id}?state=OPEN&state=MERGED&state=DECLINED"
+                      "&state=SUPERSEDED&pagelen=1&sort=-created_on&fields=values.id,values.title,values.state,values.created_on,"
+                      "values.updated_on,values.destination.repository.slug,values.links.html.href")
+    v = (j.get("values") or [None])[0]
+    if not v:
+        return None
+    return {"quando": v.get("created_on"), "atualizado": v.get("updated_on"), "id": v.get("id"), "titulo": (v.get("title") or "")[:200],
+            "estado": v.get("state"), "repo": ((v.get("destination") or {}).get("repository") or {}).get("slug"),
+            "link": ((v.get("links") or {}).get("html") or {}).get("href")}
+
+
+def get_bitbucket_historico(procurar: dict, max_paginas: int = 3, max_req: int = 400, cfg=None, detalhes=None) -> dict:
     """Último commit de cada pessoa em `procurar` ({account_id: [chaves]}, chaves como em get_bitbucket_atividade),
     sem limite de data. Percorre os repositórios do mais recente para o mais antigo e para quando a data achada de
     cada pessoa já é mais nova que o próximo repositório (nada depois pode ser mais recente). Lê no máximo
     `max_paginas` páginas de 100 commits por repositório e `max_req` requisições no total; se o Bitbucket limitar
-    (429), devolve o que achou. -> ({account_id: (iso, "commit", repo)}, completo)"""
+    (429), devolve o que achou. -> ({account_id: (iso, "commit", repo)}, completo)
+    `detalhes` (dict opcional) recebe {account_id: {hash, mensagem, link}} do commit achado."""
     cfg = cfg or bitbucket_config()
     sess = requests.Session()
     sess.auth = (cfg["email"], cfg["token"])
@@ -282,7 +299,7 @@ def get_bitbucket_historico(procurar: dict, max_paginas: int = 3, max_req: int =
             if not faltam or req >= max_req:
                 break
             url, pag = (f"/repositories/{cfg['workspace']}/{rp['slug']}/commits?pagelen=100"
-                        "&fields=next,values.date,values.author.raw,values.author.user.account_id"), 0
+                        "&fields=next,values.date,values.hash,values.message,values.author.raw,values.author.user.account_id"), 0
             while url and pag < max_paginas and req < max_req:
                 j = _bb_get(sess, url); req += 1; pag += 1
                 for c in j.get("values") or []:
@@ -293,6 +310,9 @@ def get_bitbucket_historico(procurar: dict, max_paginas: int = 3, max_req: int =
                         aid = dono.get(ch) if ch else None
                         if aid and c.get("date") and c["date"] > achado.get(aid, ("",))[0]:
                             achado[aid] = (c["date"], "commit", rp["slug"])
+                            if detalhes is not None:
+                                detalhes[aid] = {"hash": (c.get("hash") or "")[:40], "mensagem": (c.get("message") or "").strip().split("\n")[0][:200],
+                                                 "link": f"https://bitbucket.org/{cfg['workspace']}/{rp['slug']}/commits/{c.get('hash') or ''}"}
                 url = j.get("next")
             prox = (repos[i + 1].get("updated_on") or "") if i + 1 < len(repos) else ""
             faltam = {aid for aid in faltam if aid not in achado or achado[aid][0] < prox}

@@ -23,6 +23,9 @@ const ultimo = prods => prods.map(p => p.last_active).filter(Boolean).sort().pop
 const usoBB = (p, dias) => (!p || p.sem_data ? 'não lido'
   : p.dias === null || p.dias === undefined ? `nenhuma em ${p.janela || dias}+ dias` : quando(p.dias));
 const TIPO = { commit: 'Commit', pr: 'Abriu PR', revisao: 'Revisou PR', aprovacao: 'Aprovou PR' };
+const PERM = { admin: 'admin', write: 'escrita', read: 'leitura' };
+const resumoPerm = ps => ['admin', 'write', 'read'].map(k => [k, ps.filter(a => a.permissao === k).length])
+  .filter(([, n]) => n).map(([k, n]) => `${PERM[k]} ${n}`).join(', ');
 const resumoBB = c => (!c ? '' : [[c.commits, 'commit', 'commits'], [c.prs, 'PR aberto', 'PRs abertos'], [c.revisoes, 'revisão', 'revisões'], [c.aprovacoes, 'aprovação', 'aprovações']]
   .filter(([n]) => n).map(([n, um, varios]) => `${n} ${n === 1 ? um : varios}`).join(' · '));
 
@@ -140,6 +143,15 @@ export default function Atlassian() {
     try { await api.delete(`/bitbucket/remocoes/${encodeURIComponent(u.account_id)}`); await load(); }
     catch (e) { setError(e.message || 'Falha ao desfazer.'); }
   };
+
+  // Uma linha por pessoa x repositório: guarda o que cada um tinha antes de sair do Bitbucket.
+  const exportarHistorico = () => exportCSV((st.bb_remocao?.confirmadas || []).flatMap(r => {
+    const base = { Pessoa: r.nome || '', Email: r.email || '', 'Marcado em': fmtDia(r.marcado_em?.replace(' ', 'T') + 'Z'),
+      'Confirmado em': fmtDia(r.confirmado_em?.replace(' ', 'T') + 'Z'), Por: r.marcado_por || '',
+      Papel: r.papel === 'collaborator' ? 'Colaborador' : r.papel === 'owner' ? 'Admin' : r.papel ? 'Membro' : '' };
+    return r.permissoes?.length ? r.permissoes.map(a => ({ ...base, Repositorio: a.full_name || a.repo, Permissao: PERM[a.permissao] || a.permissao }))
+      : [{ ...base, Repositorio: '(nao registrado)', Permissao: '' }];
+  }), `bitbucket-removidos-${new Date().toISOString().slice(0, 10)}.csv`);
 
   const exportar = () => exportCSV(lista.map(u => (visao === 'atl' ? {
     Nome: u.name, Email: u.email,
@@ -451,14 +463,26 @@ export default function Atlassian() {
 
           {remocaoGuiada && st.bb_remocao?.confirmadas?.length > 0 && (
             <div className="card" style={{ padding: 0 }}>
-              <div className="small" style={{ padding: 12, borderBottom: '1px solid var(--line-soft)' }}><strong>Removidos confirmados</strong> <span className="muted">· o sync não encontrou mais no workspace</span></div>
+              <div className="row" style={{ padding: 12, borderBottom: '1px solid var(--line-soft)', justifyContent: 'space-between' }}>
+                <div className="small"><strong>Removidos confirmados</strong> <span className="muted">· o sync não encontrou mais no workspace · histórico com as permissões que tinham</span></div>
+                <button type="button" className="btn btn--ghost btn--sm" onClick={exportarHistorico}><Download size={14} />Exportar histórico</button>
+              </div>
               <div style={{ overflowX: 'auto' }}>
                 <table className="table">
-                  <thead><tr><th>Pessoa</th><th>Marcado em</th><th>Confirmado em</th><th>Por</th></tr></thead>
+                  <thead><tr><th>Pessoa</th><th>Permissões que tinha</th><th>Marcado em</th><th>Confirmado em</th><th>Por</th></tr></thead>
                   <tbody>
                     {st.bb_remocao.confirmadas.map(r => (
                       <tr key={r.account_id}>
                         <td>{r.nome || '—'}<div className="mono xs muted">{r.email}</div></td>
+                        <td className="small" style={{ maxWidth: 360 }}>{r.permissoes?.length ? (
+                          <details>
+                            <summary style={{ cursor: 'pointer' }}>{r.permissoes.length} repositório(s) · {resumoPerm(r.permissoes)}</summary>
+                            <div className="xs mono" style={{ marginTop: 6, maxHeight: 220, overflowY: 'auto' }}>
+                              {r.permissoes.map(a => <div key={a.full_name || a.repo}>{a.repo} <span className="muted">({PERM[a.permissao] || a.permissao})</span></div>)}
+                            </div>
+                            {r.permissoes_lidas_em && <div className="xs muted" style={{ marginTop: 4 }}>lidas em {fmtDia(r.permissoes_lidas_em.replace(' ', 'T') + 'Z')}</div>}
+                          </details>
+                        ) : <span className="xs muted">não registradas (removido antes do histórico)</span>}</td>
                         <td className="small mono">{fmtDia(r.marcado_em?.replace(' ', 'T') + 'Z')}</td>
                         <td className="small mono">{fmtDia(r.confirmado_em?.replace(' ', 'T') + 'Z')}</td>
                         <td className="small">{r.marcado_por || '—'}</td>

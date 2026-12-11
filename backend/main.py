@@ -2260,6 +2260,11 @@ def _atl_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS bitbucket_remocoes (
         account_id TEXT PRIMARY KEY, nome TEXT, email TEXT, marcado_em TEXT DEFAULT CURRENT_TIMESTAMP, marcado_por TEXT,
         confirmado_em TEXT)""")
+    # Histórico: as permissões que a pessoa tinha ANTES de sair (o Bitbucket não guarda isso).
+    rcols = {r[1] for r in conn.execute("PRAGMA table_info(bitbucket_remocoes)")}
+    for col in ("permissoes", "papel", "permissoes_lidas_em"):
+        if col not in rcols:
+            conn.execute(f"ALTER TABLE bitbucket_remocoes ADD COLUMN {col} TEXT")
     # Última ação conhecida no Bitbucket, sem limite de data (só para informação de quem está parado).
     # quando NULL = procurado e nada achado; procura de novo depois de BB_HIST_REVISAR_DIAS.
     conn.execute("""CREATE TABLE IF NOT EXISTS bitbucket_ultima_acao (
@@ -2377,6 +2382,9 @@ def atlassian_sync():
                          % ",".join("?" * len(ids_bb)), tuple(ids_bb))
             for aid, ac in acesso.items():
                 conn.execute("UPDATE atlassian_users SET bb_acesso=? WHERE account_id=?", (json.dumps(ac), aid))
+                if ac:
+                    conn.execute("""UPDATE bitbucket_remocoes SET permissoes=?, permissoes_lidas_em=CURRENT_TIMESTAMP
+                        WHERE account_id=? AND permissoes IS NULL""", (json.dumps(ac), aid))
         # Offboarding: quem tem acesso HOJE (ativo e com algum produto) entra como plataforma 'jira'.
         conn.execute("DELETE FROM platform_users WHERE platform='jira'")
         if atl_api.bitbucket_configurado() and bb_n:
@@ -2535,8 +2543,8 @@ def _atl_resumo(conn) -> dict:
             "excecoes": sum(1 for u in rows if u["excecao"]),
             "bb_remocao": {"a_remover": sum(1 for u in rows if (u["bb_pendente"] or u["bb_sem_uso"]) and not u["ignorado_bb"] and not u["bb_remocao"]),
                            "aguardando": sum(1 for u in rows if u["bb_remocao"]),
-                           "confirmadas": [dict(r) for r in conn.execute(
-                               "SELECT * FROM bitbucket_remocoes WHERE confirmado_em IS NOT NULL ORDER BY confirmado_em DESC LIMIT 50")]},
+                           "confirmadas": [dict(dict(r), permissoes=json.loads(r["permissoes"]) if r["permissoes"] else None) for r in conn.execute(
+                               "SELECT * FROM bitbucket_remocoes WHERE confirmado_em IS NOT NULL ORDER BY confirmado_em DESC")]},
             "sincronizado_em": to_brt(sync["synced_at"]) if sync and sync["synced_at"] else None,
             "erro": sync["error"] if sync else None,
             "pessoas": len(rows), "ativos": sum(1 for u in rows if u["ativo"] and any(p["key"] != "bitbucket" for p in u["products"])),
@@ -2680,12 +2688,19 @@ def bitbucket_remocao_marcar(req: BbRemocaoRequest, request: Request):
         _atl_tables(conn)
         n = 0
         for aid in req.account_ids:
-            u = conn.execute("SELECT name, email FROM atlassian_users WHERE account_id=?", (aid,)).fetchone()
+            u = conn.execute("SELECT name, email, bb_acesso, products, synced_at FROM atlassian_users WHERE account_id=?", (aid,)).fetchone()
             if not u:
                 continue
-            conn.execute("""INSERT INTO bitbucket_remocoes (account_id, nome, email, marcado_por) VALUES (?,?,?,?)
-                ON CONFLICT(account_id) DO UPDATE SET marcado_em=CURRENT_TIMESTAMP, marcado_por=excluded.marcado_por, confirmado_em=NULL""",
-                (aid, u["name"], u["email"], _actor(request)))
+            papel = next((p.get("papel") for p in json.loads(u["products"] or "[]") if p.get("key") == "bitbucket"), None)
+            perms = u["bb_acesso"] if u["bb_acesso"] and u["bb_acesso"] != "[]" else None
+            # Foto das permissões do último sync (antes da remoção). Não apaga uma foto já guardada.
+            conn.execute("""INSERT INTO bitbucket_remocoes (account_id, nome, email, marcado_por, permissoes, papel, permissoes_lidas_em)
+                VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(account_id) DO UPDATE SET marcado_em=CURRENT_TIMESTAMP, marcado_por=excluded.marcado_por, confirmado_em=NULL,
+                  permissoes=COALESCE(excluded.permissoes, bitbucket_remocoes.permissoes),
+                  permissoes_lidas_em=CASE WHEN excluded.permissoes IS NOT NULL THEN excluded.permissoes_lidas_em ELSE bitbucket_remocoes.permissoes_lidas_em END,
+                  papel=COALESCE(excluded.papel, bitbucket_remocoes.papel)""",
+                (aid, u["name"], u["email"], _actor(request), perms, papel, u["synced_at"] if perms else None))
             n += 1
         conn.commit()
     finally:

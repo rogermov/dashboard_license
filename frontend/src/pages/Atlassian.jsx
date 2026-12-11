@@ -30,7 +30,8 @@ const diasDesde = iso => (iso ? Math.floor((Date.now() - new Date(iso)) / 864000
 function Evidencia({ ev }) {
   if (!ev) return <span className="xs muted">procurando no próximo sync</span>;
   const { commit: c, pr } = ev;
-  if (!c && !pr) return <span className="xs muted">nenhum commit ou PR encontrado{ev.busca_completa ? '' : ' (busca parcial)'}</span>;
+  if (!c && !pr) return <span className="xs muted" title="A busca olha os commits ligados à conta ou ao e-mail dela e os PRs abertos por ela. Commits feitos com outro e-mail (ex.: pessoal) não aparecem.">
+    nenhum commit ou PR ligado à conta{ev.busca_completa ? '' : ' (busca parcial)'}</span>;
   return (
     <div className="stack" style={{ gap: 6 }}>
       {c && <div><strong>Commit</strong> {fmtDia(c.quando)} <span className="muted">({diasDesde(c.quando)} dias)</span> · <span className="mono">{c.repo}</span>

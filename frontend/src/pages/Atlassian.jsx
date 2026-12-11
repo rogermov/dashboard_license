@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, Download, Search, Clock, PauseCircle, ExternalLink, Copy, CheckCircle2, ListChecks } from 'lucide-react';
+import { RefreshCw, Download, Search, Clock, PauseCircle, ExternalLink, Copy, CheckCircle2, ListChecks, History, ArrowLeft } from 'lucide-react';
 import { api } from '../hooks/api.js';
 import { exportCSV } from '../lib/csv.js';
 import { Badge, Notice, Segmented, Skeleton, Spinner, cx } from '../components/ui.jsx';
@@ -50,7 +50,7 @@ const resumoBB = c => (!c ? '' : [[c.commits, 'commit', 'commits'], [c.prs, 'PR 
 
 const FILTROS = {
   atl: [['ativos', 'Com acesso ativo'], ['sem_uso', 'Sem uso'], ['suspensos', 'Suspensos'], ['excecoes', 'Exceções com prazo'], ['todos', 'Todos']],
-  bb: [['remover', 'Remoção guiada'], ['membros', 'Todos os membros'], ['sem_uso', 'Sem atividade'], ['pendentes', 'Desligados (RH)'], ['jira_suspenso', 'Jira suspenso'], ['fora_da_org', 'Fora da organização'], ['excecoes', 'Exceções com prazo']],
+  bb: [['remover', 'Remoção guiada'], ['removidos', 'Removidos (histórico)'], ['membros', 'Todos os membros'], ['sem_uso', 'Sem atividade'], ['pendentes', 'Desligados (RH)'], ['jira_suspenso', 'Jira suspenso'], ['fora_da_org', 'Fora da organização'], ['excecoes', 'Exceções com prazo']],
 };
 
 export default function Atlassian() {
@@ -291,6 +291,8 @@ export default function Atlassian() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 12 }}>
               <Card titulo="Para remover" valor={st.bb_remocao?.a_remover ?? 0} icon={<ListChecks size={14} />} cor={st.bb_remocao?.a_remover ? 'var(--danger)' : undefined}
                 nota={`sem atividade ou desligados${st.bb_remocao?.aguardando ? ` · ${st.bb_remocao.aguardando} aguardando confirmação` : ''}`} onClick={() => setSituacao('remover')} />
+              <Card titulo="Removidos" valor={st.bb_remocao?.confirmadas?.length ?? 0} icon={<History size={14} />}
+                nota="histórico: última atividade e permissões que tinham" onClick={() => setSituacao('removidos')} />
               <Card titulo="Membros do workspace" valor={bb.membros} nota="com acesso aos repositórios" onClick={() => setSituacao('membros')} />
               <Card titulo={`Sem atividade há ${dias}+ dias`} valor={bb.uso_lido ? bb.sem_uso : '—'} icon={<Clock size={14} />} cor={bb.sem_uso ? 'var(--priority)' : undefined}
                 nota={bb.uso_lido ? 'nenhum commit, PR, revisão ou aprovação' : 'uso ainda não lido'} onClick={() => setSituacao('sem_uso')} />
@@ -300,6 +302,7 @@ export default function Atlassian() {
             </div>
           )}
 
+          {situacao !== 'removidos' && (
           <div className="card" style={{ padding: 0 }}>
             <div className="row" style={{ padding: 12, gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--line-soft)' }}>
               <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
@@ -483,12 +486,19 @@ export default function Atlassian() {
               )}
             </div>
           </div>
+          )}
 
-          {remocaoGuiada && st.bb_remocao?.confirmadas?.length > 0 && (
+          {visao === 'bb' && situacao === 'removidos' && !st.bb_remocao?.confirmadas?.length && (
+            <div className="card small muted" style={{ padding: 16 }}>Ninguém removido ainda. Use a <strong>Remoção guiada</strong> e marque quem você tirou do Bitbucket.</div>
+          )}
+          {visao === 'bb' && (remocaoGuiada || situacao === 'removidos') && st.bb_remocao?.confirmadas?.length > 0 && (
             <div className="card" style={{ padding: 0 }}>
               <div className="row" style={{ padding: 12, borderBottom: '1px solid var(--line-soft)', justifyContent: 'space-between' }}>
                 <div className="small"><strong>Removidos confirmados</strong> <span className="muted">· o sync não encontrou mais no workspace · histórico com a última atividade e as permissões que tinham</span></div>
-                <button type="button" className="btn btn--ghost btn--sm" onClick={exportarHistorico}><Download size={14} />Exportar histórico</button>
+                <div className="row" style={{ gap: 6 }}>
+                  {situacao === 'removidos' && <button type="button" className="btn btn--ghost btn--sm" onClick={() => setSituacao('membros')}><ArrowLeft size={14} />Voltar aos membros</button>}
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={exportarHistorico}><Download size={14} />Exportar histórico</button>
+                </div>
               </div>
               <div style={{ overflowX: 'auto' }}>
                 <table className="table">
